@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Résume des rapports Lighthouse (locaux ou PageSpeed Insights) dans un CSV.
 
-  python3 -m resume_lighthouse DOSSIER   → DOSSIER/resume.csv
+  python3 -m resume_lighthouse DOSSIER          → DOSSIER/resume.csv
+  python3 -m resume_lighthouse valide FICHIER    → code 1 et la raison si la mesure n'est pas exploitable
+                                                   (page d'erreur, chargement impossible)
 
 Les fichiers attendus sont nommés <page>_<mobile|desktop>.json (format PSI ou Lighthouse brut).
 Pour PSI, ajoute les données terrain CrUX quand Google en dispose.
@@ -49,6 +51,22 @@ def resumer(chemin):
     return ligne
 
 
+def invalide(chemin):
+    """Raison pour laquelle un rapport Lighthouse n'est pas exploitable, ou "" : erreur d'exécution
+    (page renvoyant 429 ou 503, chargement bloqué ou remplacé par un écran interstitiel) ou rapport illisible."""
+    try:
+        donnees = json.loads(Path(chemin).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"rapport illisible ({e})"
+    lh = donnees.get("lighthouseResult", donnees)
+    erreur = lh.get("runtimeError") or {}
+    if erreur.get("code") and erreur.get("code") != "NO_ERROR":
+        return f"{erreur.get('code')} : {' '.join(str(erreur.get('message', '')).split())[:200]}"
+    if "categories" not in lh:
+        return "rapport sans catégories"
+    return ""
+
+
 def principal(dossier):
     dossier = Path(dossier)
     lignes = [l for f in sorted(dossier.glob("*_*.json")) if (l := resumer(f))]
@@ -66,4 +84,8 @@ def principal(dossier):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "valide":
+        raison = invalide(sys.argv[2])
+        print(raison)
+        sys.exit(1 if raison else 0)
     sys.exit(principal(sys.argv[1] if len(sys.argv) > 1 else "."))

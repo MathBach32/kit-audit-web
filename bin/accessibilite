@@ -7,32 +7,81 @@
 # Un test automatique ne détecte qu'une partie des problèmes (environ un tiers) : il ne remplace
 # pas une vérification manuelle (clavier, lecteur d'écran, sens des textes alternatifs).
 #
-# Usage : bin/accessibilite URL [--pages FICHIER] [--max N] [--dossier DOSSIER]
-#   --pages  pages à tester (défaut : pages HTML trouvées par bin/seo, sinon le sitemap)
-#   --max    nombre maximal de pages
+# Usage : bin/accessibilite URL [--pages FICHIER] [--max N] [--reprendre] [--dossier DOSSIER]
+#   --pages      pages à tester (défaut : pages HTML trouvées par bin/seo, sinon le sitemap)
+#   --max        nombre maximal de pages
+#   --reprendre  garde les pages déjà testées et ne teste que celles qui manquent ou ont échoué
+#
+# Les pages sont testées par lots (toutes d'un coup à l'allure normale, par 20 ou par 5 aux allures
+# prudente et lente : lib/kit.py, ALLURES), espacés d'une pause ; avant chaque lot, le site doit
+# répondre normalement (attendre_acces, lib/commun.sh), sinon les lots suivants restent à reprendre.
 #
 # Sortie : accessibilite/pa11y.json, problemes.csv, regles.csv (règles par gravité), resume.json
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages --max"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 exiger pa11y-ci
 exiger_node
 exiger_navigateur
 preparer_sortie accessibilite
 pages="$(pages_a_auditer)"
-"$PYTHON" -m a11y_resume config "$pages" "$SORTIE/configuration.json"
-attendre_acces
-pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/pa11y.json" 2> "$SORTIE/journal.txt"
-code=$?
-# pa11y-ci renvoie 2 quand il trouve des problèmes : ce n'est pas une panne
-[ "$code" -le 2 ] && [ -s "$SORTIE/pa11y.json" ] || echec "pa11y-ci a échoué (code $code, voir journal.txt)"
+mkdir -p "$SORTIE/lots"
+# tester LISTE : pa11y-ci sur les pages de LISTE, lot par lot ; chaque lot est versé dans pa11y.json.
+# Code 1 si un lot a échoué ou si le site refuse l'accès (lots suivants sautés).
+tester() {
+  local taille lot="$SORTIE/lots/a-tester" reste="$SORTIE/lots/reste" n code retour=0
+  pages_restantes "$1" > "$reste"
+  while [ -s "$reste" ]; do
+    # taille relue à chaque lot : l'allure a pu ralentir entre deux lots
+    taille="${KIT_ALLURE_PA11Y_LOT:-0}"; [ "$taille" -gt 0 ] 2> /dev/null || taille=100000
+    head -n "$taille" "$reste" > "$lot"
+    tail -n +"$((taille + 1))" "$reste" > "$reste.tmp"; mv -f "$reste.tmp" "$reste"
+    pause_page
+    attendre_acces || { retour=1; break; }
+    n="$(find "$SORTIE/lots" -name '*.json' | wc -l)"
+    "$PYTHON" -m a11y_resume config "$lot" "$SORTIE/configuration.json"
+    pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/lots/$n.json" 2>> "$SORTIE/journal.txt"
+    code=$?
+    # pa11y ne voit pas le code de réponse : un site qui s'est mis à refuser l'accès pendant le lot
+    # a pu être testé sur sa page de refus ; le lot est alors écarté, ses pages restent à tester. Le
+    # refus est traité comme avant une mesure (allure ralentie, attente, refus.tsv).
+    if ! "$PYTHON" -m kit acces "$SITE_URL" > /dev/null; then
+      journal "le site refuse l'accès après un lot de $(wc -l < "$lot") page(s) : résultats écartés, pages à reprendre"
+      rm -f "$SORTIE/lots/$n.json"; retour=1
+      attendre_acces || break
+      continue
+    fi
+    # pa11y-ci renvoie 2 quand il trouve des problèmes : ce n'est pas une panne
+    if [ "$code" -le 2 ] && [ -s "$SORTIE/lots/$n.json" ]; then
+      "$PYTHON" -m a11y_resume fusionner "$SORTIE" "$SORTIE/lots/$n.json" --pages "$lot"
+    else
+      journal "pa11y-ci a échoué sur $(wc -l < "$lot") page(s) (code $code, voir journal.txt)"
+      echo "pa11y-ci : échec (code $code) sur $(wc -l < "$lot") page(s)" >> "$SORTIE/journal.txt"
+      rm -f "$SORTIE/lots/$n.json"; retour=1
+    fi
+  done
+  rm -f "$lot" "$reste"
+  return "$retour"
+}
+if [ -n "$REPRISE" ] && [ -s "$SORTIE/pa11y.json" ]; then
+  "$PYTHON" -m a11y_resume manquantes "$SORTIE" > "$SORTIE/pages-a-tester.txt"
+  journal "$(wc -l < "$SORTIE/pages-a-tester.txt") page(s) restant à tester"
+else
+  rm -f "$SORTIE/pa11y.json"; pages_restantes "$pages" > "$SORTIE/pages-a-tester.txt"
+fi
+[ -s "$SORTIE/pages-a-tester.txt" ] && tester "$SORTIE/pages-a-tester.txt"
+if [ ! -s "$SORTIE/pa11y.json" ]; then
+  [ -n "${_ACCES_PERDU:-}" ] && echec "aucune page testée : le site refuse l'accès (refus.tsv)"
+  echec "pa11y-ci a échoué (voir journal.txt)"
+fi
 # Seconde tentative pour les pages non testées (délai dépassé, erreur passagère du navigateur)
 "$PYTHON" -m a11y_resume echecs "$SORTIE" > "$SORTIE/pages-relance.txt"
-if [ -s "$SORTIE/pages-relance.txt" ]; then
+if [ -s "$SORTIE/pages-relance.txt" ] && [ -z "${_ACCES_PERDU:-}" ]; then
   journal "seconde tentative pour $(wc -l < "$SORTIE/pages-relance.txt") page(s) non testée(s)"
-  "$PYTHON" -m a11y_resume config "$SORTIE/pages-relance.txt" "$SORTIE/configuration-relance.json"
-  attendre_acces
-  pa11y-ci --config "$SORTIE/configuration-relance.json" --json < /dev/null > "$SORTIE/pa11y-relance.json" 2>> "$SORTIE/journal.txt"
-  [ -s "$SORTIE/pa11y-relance.json" ] && "$PYTHON" -m a11y_resume fusionner "$SORTIE"
+  tester "$SORTIE/pages-relance.txt"
 fi
 "$PYTHON" -m a11y_resume resume "$SORTIE"
+"$PYTHON" -m a11y_resume manquantes "$SORTIE" > "$SORTIE/pages-a-tester.txt"
+[ -s "$SORTIE/pages-a-tester.txt" ] && journal "attention : $(wc -l < "$SORTIE/pages-a-tester.txt") page(s) non testée(s), à reprendre (bin/tout --reprendre)"
+exit 0

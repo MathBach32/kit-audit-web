@@ -11,7 +11,15 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
                                      KIT_NAVIGATEUR_LIBRE=1 : CHROME_PATH accepté sans contrôle de version
   python3 -m kit version-navigateur CHEMIN → « Google Chrome 155.0… », « Chromium 157.0… » (« … snap » pour le snap)
   python3 -m kit node              → chemin de Node (celui du PATH s'il est assez récent, sinon une version de nvm)
-  python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces()
+  python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces() ;
+                                     2e ligne « attendre N » si le serveur demande N secondes (Retry-After)
+  python3 -m kit statut URL        → code HTTP final d'une requête GET (redirections suivies), 0 sans réponse
+  python3 -m kit allure DOSSIER    → allure de l'audit (voir allure()) puis ses réglages, « CLÉ=valeur »
+                                     (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
+  python3 -m kit ralentir DOSSIER RAISON → passe l'audit (et le site, pour les prochains audits) à
+                                     l'allure suivante après un refus du site ; affiche la nouvelle allure
+  python3 -m kit retenir DOSSIER ALLURE RAISON → allure choisie explicitement (bin/tout --allure), pour
+                                     cet audit et les prochains audits du site
 """
 import csv
 import glob
@@ -25,6 +33,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
+from pathlib import Path
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UA =os.environ.get("KIT_UA", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -99,16 +109,115 @@ def recuperer(url, methode="GET", delai=30, entetes=None):
 CODES_REFUS = {429: "trop de requêtes", 503: "service indisponible"}
 
 
+def attente_demandee(entetes, maxi=900):
+    """Secondes demandées par l'en-tête Retry-After (nombre ou date HTTP), plafonnées ; 0 sinon."""
+    valeur = next((v for k, v in (entetes or {}).items() if k.lower() == "retry-after"), "").strip()
+    if valeur.isdigit():
+        return min(int(valeur), maxi)
+    try:
+        from email.utils import parsedate_to_datetime
+        return max(0, min(int((parsedate_to_datetime(valeur) - datetime.now().astimezone()).total_seconds()), maxi))
+    except (TypeError, ValueError):
+        return 0
+
+
 def acces(url, delai=20):
-    """"" si le site répond normalement (y compris par une redirection ou une erreur 404 ou 500), sinon
-    la raison du refus : code 429 ou 503, ou aucune réponse (connexion ou négociation TLS refusée,
-    comme quand un pare-feu bloque l'adresse du poste). Une seule requête GET, sans relance."""
-    statut, _, corps, _ = recuperer(url, delai=delai)
+    """("", 0) si le site répond normalement (y compris par une redirection ou une erreur 404 ou 500),
+    sinon (raison du refus, secondes demandées par Retry-After) : code 429 ou 503, ou aucune réponse
+    (connexion ou négociation TLS refusée, comme quand un pare-feu bloque l'adresse du poste). Une
+    seule requête GET, sans relance."""
+    statut, _, corps, entetes = recuperer(url, delai=delai)
     if statut in CODES_REFUS:
-        return f"code {statut} : {CODES_REFUS[statut]}"
+        return f"code {statut} : {CODES_REFUS[statut]}", attente_demandee(entetes)
     if not statut:
-        return f"aucune réponse : {corps.decode('utf-8', 'replace')[:120]}"
-    return ""
+        return f"aucune réponse : {corps.decode('utf-8', 'replace')[:120]}", 0
+    return "", 0
+
+
+# --- Allure : débit des requêtes envoyées au site audité ----------------------------------------
+# Certains hébergeurs bloquent un temps le poste qui envoie trop de requêtes (o2switch « Tiger
+# Protect » : 429, puis négociation TLS refusée). Une allure plus lente évite ces blocages, au prix
+# d'un audit plus long. Du plus rapide au plus lent ; les clés deviennent des variables KIT_ALLURE_*.
+#   seo_simultanees, seo_delai, seo_cible  requêtes simultanées, délai minimal (s) et concurrence visée
+#                                          par l'autorégulation de Scrapy (bin/seo)
+#   inventaire_simultanees, inventaire_pause  requêtes simultanées et pause (s) de bin/inventaire
+#   liens_simultanees, liens_intervalle    requêtes simultanées et écart minimal par hôte (lychee)
+#   pa11y_lot                              pages testées d'affilée par pa11y-ci (0 : toutes)
+#   unlighthouse_simultanees               navigateurs simultanés d'Unlighthouse
+#   pause_page                             pause (s) entre deux pages mesurées par le navigateur
+#                                          (accessibilité par lot, Lighthouse, captures)
+#   pause_outil                            pause (s) entre deux outils de bin/tout
+#   entetes_pause                          pause (s) entre deux requêtes de bin/entetes
+ALLURES = {
+    "normale": {"seo_simultanees": 4, "seo_delai": 0.25, "seo_cible": 2.0, "inventaire_simultanees": 4,
+                "inventaire_pause": 0, "liens_simultanees": 2, "liens_intervalle": "250ms", "pa11y_lot": 0,
+                "unlighthouse_simultanees": 4, "pause_page": 0, "pause_outil": 0, "entetes_pause": 0},
+    "prudente": {"seo_simultanees": 2, "seo_delai": 1.0, "seo_cible": 1.0, "inventaire_simultanees": 2,
+                 "inventaire_pause": 0.5, "liens_simultanees": 1, "liens_intervalle": "500ms", "pa11y_lot": 20,
+                 "unlighthouse_simultanees": 2, "pause_page": 5, "pause_outil": 30, "entetes_pause": 0.5},
+    "lente": {"seo_simultanees": 1, "seo_delai": 3.0, "seo_cible": 1.0, "inventaire_simultanees": 1,
+              "inventaire_pause": 2, "liens_simultanees": 1, "liens_intervalle": "1s", "pa11y_lot": 5,
+              "unlighthouse_simultanees": 1, "pause_page": 15, "pause_outil": 120, "entetes_pause": 2},
+}
+NOMS_ALLURES = list(ALLURES)
+
+
+def _lire_allure(chemin):
+    """Allure inscrite en tête du fichier (« lente\t2026-12-04T10:00\traison »), ou ""."""
+    try:
+        nom = Path(chemin).read_text(encoding="utf-8").split("\t", 1)[0].strip()
+    except OSError:
+        return ""
+    return nom if nom in ALLURES else ""
+
+
+def plus_lente(*noms):
+    rangs = [NOMS_ALLURES.index(n) for n in noms if n in ALLURES]
+    return NOMS_ALLURES[max(rangs)] if rangs else "normale"
+
+
+def memoire_allure(dossier):
+    """Allure retenue pour le site : <résultats>/<domaine>/allure.txt, à côté des dossiers datés ;
+    None si le dossier d'audit n'est pas un dossier daté (--dossier imposé ailleurs, par exemple
+    /tmp/essai : son dossier parent est commun à d'autres sites)."""
+    d = Path(dossier).resolve()
+    return d.parent / "allure.txt" if re.fullmatch(r"\d{4}-\d\d-\d\d", d.name) else None
+
+
+def allure(dossier):
+    """Allure de l'audit : KIT_ALLURE s'il est donné (option --allure de bin/tout), sinon celle retenue
+    pour le site après un blocage lors d'un audit précédent, sinon « normale » ; puis au moins celle
+    atteinte pendant cet audit après un refus (<dossier>/.allure)."""
+    impose = os.environ.get("KIT_ALLURE", "")
+    memoire = memoire_allure(dossier)
+    base = impose if impose in ALLURES else (memoire and _lire_allure(memoire)) or "normale"
+    return plus_lente(base, _lire_allure(Path(dossier) / ".allure"))
+
+
+def ralentir(dossier, raison):
+    """Après un refus du site : allure suivante pour la suite de l'audit (<dossier>/.allure) et pour
+    les prochains audits du site (allure.txt du domaine, jamais abaissée ici). Renvoie la nouvelle allure."""
+    actuelle = allure(dossier)
+    suivante = NOMS_ALLURES[min(NOMS_ALLURES.index(actuelle) + 1, len(NOMS_ALLURES) - 1)]
+    ligne = f"{suivante}\t{datetime.now():%Y-%m-%dT%H:%M}\t{' '.join(raison.split())[:200]}\n"
+    Path(dossier, ".allure").write_text(ligne, encoding="utf-8")
+    memoire = memoire_allure(dossier)
+    if memoire and plus_lente(_lire_allure(memoire), suivante) == suivante and _lire_allure(memoire) != suivante:
+        memoire.write_text(ligne, encoding="utf-8")
+    return suivante
+
+
+def retenir(dossier, nom, raison):
+    """Allure choisie explicitement (bin/tout --allure) : elle vaut pour cet audit dès son début, même
+    si une exécution précédente du même jour avait ralenti (<dossier>/.allure effacé), et devient
+    l'allure retenue pour les prochains audits du site."""
+    if nom not in ALLURES:
+        raise ValueError(f"allure inconnue : {nom}")
+    Path(dossier, ".allure").unlink(missing_ok=True)
+    memoire = memoire_allure(dossier)
+    if memoire and _lire_allure(memoire) != nom:
+        memoire.write_text(f"{nom}\t{datetime.now():%Y-%m-%dT%H:%M}\t{' '.join(raison.split())[:200]}\n", encoding="utf-8")
+    return nom
 
 
 def lire_csv(chemin):
@@ -286,9 +395,29 @@ def _principal(argv):
         print(chemin or message(), file=sys.stdout if chemin else sys.stderr)
         return 0 if chemin else 1
     if len(argv) == 3 and argv[1] == "acces":
-        raison = acces(argv[2])
+        raison, attente = acces(argv[2])
         print(raison or "ok")
+        if attente:
+            print(f"attendre {attente}")
         return 1 if raison else 0
+    if len(argv) == 3 and argv[1] == "statut":
+        print(recuperer(argv[2], delai=20)[0])
+        return 0
+    if len(argv) == 3 and argv[1] == "allure":
+        nom = allure(argv[2])
+        print(nom)
+        plafond = os.environ.get("KIT_PAUSES_MAX", "")   # tests : pauses écourtées
+        for cle, valeur in ALLURES[nom].items():
+            if plafond and "pause" in cle:
+                valeur = min(valeur, float(plafond))
+            print(f"KIT_ALLURE_{cle.upper()}={valeur:g}" if isinstance(valeur, float) else f"KIT_ALLURE_{cle.upper()}={valeur}")
+        return 0
+    if len(argv) == 4 and argv[1] == "ralentir":
+        print(ralentir(argv[2], argv[3]))
+        return 0
+    if len(argv) == 5 and argv[1] == "retenir":
+        print(retenir(argv[2], argv[3], argv[4]))
+        return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}
     if len(argv) != 3 or argv[1] not in commandes:
         print(__doc__, file=sys.stderr)

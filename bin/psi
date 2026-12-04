@@ -6,8 +6,9 @@
 # Mesures PageSpeed Insights (Lighthouse chez Google + données terrain CrUX quand elles existent),
 # en mobile et en ordinateur, sur des pages types.
 #
-# Usage : bin/psi URL [--pages FICHIER] [--dossier DOSSIER]
-#   --pages  liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+# Usage : bin/psi URL [--pages FICHIER] [--reprendre] [--dossier DOSSIER]
+#   --pages      liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+#   --reprendre  garde les mesures déjà faites et ne demande que celles qui manquent
 #
 # La clé est lue dans ~/.config/audit-kit/secrets.env (PSI_API_KEY, droits 600), jamais dans le dépôt.
 # Elle est transmise dans l'en-tête X-Goog-Api-Key : elle n'apparaît ni dans l'URL, ni dans la
@@ -15,6 +16,7 @@
 # Sortie : psi/<page>_<mobile|desktop>.json et psi/resume.csv
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 charger_cle_psi || echec "clé absente : renseigner PSI_API_KEY dans ${KIT_AUDIT_SECRETS:-$HOME/.config/audit-kit/secrets.env} (droits 600)"
 preparer_sortie psi
@@ -24,18 +26,29 @@ while read -r url; do
   nom="$(slug "$url")"
   for strategie in mobile desktop; do
     fichier="$SORTIE/${nom}_${strategie}.json"
+    # déjà mesurée (reprise) ; un rapport d'erreur de Google (runtimeError) est refait
+    [ -s "$fichier" ] && "$PYTHON" -m resume_lighthouse valide "$fichier" > /dev/null 2>&1 && continue
+    rm -f "$SORTIE/${nom}_${strategie}.erreur.txt"
     code=$(curl -sS -G -o "$fichier" -w '%{http_code}' --max-time 180 \
       -H @<(printf 'X-Goog-Api-Key: %s\n' "$PSI_API_KEY") \
       --data-urlencode "url=$url" -d "strategy=$strategie" -d locale=fr \
       -d category=PERFORMANCE -d category=ACCESSIBILITY -d category=BEST_PRACTICES -d category=SEO "$API")
     journal "$code $nom $strategie"
     if [ "$code" = 403 ] && grep -qi "IP_ADDRESS_BLOCKED\|IP address" "$fichier"; then
+      mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"
       journal "Clé bloquée par la restriction d'adresse IP. Adresses actuelles à autoriser dans Google Cloud :"
       journal "  IPv4 : $(curl -4 -s --max-time 10 https://api.ipify.org || echo indisponible)"
       journal "  IPv6 : $(curl -6 -s --max-time 10 https://api6.ipify.org || echo indisponible) (autoriser le préfixe /56)"
       exit 1
     fi
-    [ "$code" = 200 ] || { erreurs=$((erreurs + 1)); mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"; }
+    raison=""
+    [ "$code" = 200 ] || raison="code $code"
+    [ -n "$raison" ] || raison="$("$PYTHON" -m resume_lighthouse valide "$fichier" 2>&1)" || true
+    if [ -n "$raison" ]; then   # réponse d'erreur, ou mesure sans résultat (page que Google n'a pas pu charger)
+      erreurs=$((erreurs + 1))
+      mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"
+      journal "ERR $nom $strategie : $raison"
+    fi
   done
 done < "$(pages_types 6)"
 "$PYTHON" -m resume_lighthouse "$SORTIE"

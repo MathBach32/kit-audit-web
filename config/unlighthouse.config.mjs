@@ -13,7 +13,8 @@ export default {
     executablePath: process.env.CHROME_PATH || undefined,
     args: ['--no-sandbox'],
   },
-  puppeteerClusterOptions: { maxConcurrency: 4 },
+  // navigateurs simultanés selon l'allure de l'audit (lib/kit.py, ALLURES) : 4, 2 ou 1
+  puppeteerClusterOptions: { maxConcurrency: Math.max(1, Number(process.env.KIT_ALLURE_UNLIGHTHOUSE_SIMULTANEES || 4)) },
   lighthouseOptions: { locale: 'fr' },
   scanner: {
     device: 'mobile',

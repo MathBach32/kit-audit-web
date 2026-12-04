@@ -408,8 +408,8 @@ class Synthese:
                 contenu += (f'<p class="petit">{r["refus_temporaires"]} adresse(s) refusée(s) temporairement par le serveur '
                             "(protection contre les robots ou surcharge) : relancer bin/liens plus tard pour les vérifier.</p>")
         if r.get("pages_non_verifiees"):
-            contenu += (f'<p class="petit">{len(r["pages_non_verifiees"])} page(s) refusée(s) par le serveur pendant la '
-                        "vérification : leurs liens n'ont pas été vérifiés (liste dans liens/pages_non_verifiees.txt).</p>")
+            contenu += (f'<p class="petit">{len(r["pages_non_verifiees"])} page(s) non vérifiée(s) (refus du serveur ou relevé '
+                        "interrompu) : leurs liens n'ont pas été vérifiés (liste dans liens/pages_non_verifiees.txt).</p>")
         couleur = "rouge" if r["liens_casses_internes"] else "orange" if r["liens_casses"] > 2 else "vert"
         self.voyant("Liens", couleur, f"{r['liens_casses']} lien(s) cassé(s) dont {r['liens_casses_internes']} interne(s) ; "
                                       f"{r['a_verifier_navigateur']} à vérifier à la main.")
@@ -533,21 +533,22 @@ class Synthese:
 
     # --- Assemblage ------------------------------------------------------------------------------
     def fiabilite(self):
-        """Avertissements sur la fiabilité des relevés : refus du serveur pendant l'audit (refus.tsv,
-        écrit par attendre_acces de lib/commun.sh), pages non mesurées, captures manquantes."""
-        alertes, refus = [], [l.split("\t") for l in self.lire_texte("refus.tsv").splitlines() if l.count("\t") >= 3]
-        persistants = sorted({o for _, o, _, etat in refus if etat == "persistant"})
+        """Avertissements sur la fiabilité des relevés : outils incomplets ou en échec (bilan,
+        lib/bilan.py), et refus du serveur qui en sont la cause (refus.tsv, écrit par attendre_acces
+        de lib/commun.sh). Rien quand tous les relevés sont complets : un blocage levé ensuite, par
+        une attente ou une reprise, n'a pas d'effet sur les résultats."""
+        from bilan import bilan
+        etats = bilan(self.d)["outils"]
+        incomplets = {o: e for o, e in etats.items() if e["etat"] != "reussi"}
+        if not incomplets:
+            return []
+        alertes = [f"{OUTILS.get(o, o)} : {e['resume']}" for o, e in incomplets.items()]
+        refus = [l.split("\t") for l in self.lire_texte("refus.tsv").splitlines() if l.count("\t") >= 3]
+        persistants = [r for r in refus if r[3] in ("persistant", "page") and r[1] in incomplets]
         if persistants:
-            alertes.append(f"le serveur a refusé l'accès pendant l'audit ({refus[-1][2]}), sans lever ce blocage à temps : "
-                           f"les mesures de {', '.join(persistants)} sont faussées ou incomplètes et sont à relancer plus tard")
-        elif refus:
-            alertes.append(f"le serveur a bloqué temporairement le poste d'audit à {len(refus)} reprise(s) ({refus[0][2]}) ; "
-                           "les mesures ont repris une fois le blocage levé")
-        u = lire_json(self.d / "unlighthouse/resume.json") or {}
-        if u.get("non_mesurees"):
-            alertes.append(f"{u['non_mesurees']} page(s) non mesurée(s) par Unlighthouse")
-        if (self.d / "captures").is_dir() and not any((self.d / "captures").glob("*.png")):
-            alertes.append("aucune capture d'écran produite")
+            outils = sorted({r[1] for r in persistants})
+            alertes.insert(0, f"le serveur a refusé l'accès pendant l'audit ({persistants[-1][2]}), sans lever ce refus à "
+                              f"temps : les mesures de {', '.join(outils)} sont incomplètes et sont à reprendre plus tard")
         return alertes
 
     def lire_texte(self, nom):

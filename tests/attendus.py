@@ -117,8 +117,12 @@ class Verification:
     def manifeste(self):
         m = self.lire_json("manifeste.json")
         codes = {o["outil"]: o["code"] for o in m.get("outils", [])}
+        etats = {o["outil"]: o.get("etat") for o in m.get("outils", [])}
         for outil in OUTILS:
             self.exiger(codes.get(outil) == 0, f"{outil} : code {codes.get(outil, 'absent')} au lieu de 0")
+            # bilan (lib/bilan.py) : le site témoin ne refuse rien, aucun outil ne doit rester incomplet
+            self.exiger(etats.get(outil) == "reussi", f"{outil} : état « {etats.get(outil, 'absent')} » au lieu de « reussi »")
+        self.exiger(not (self.d / "diagnostic.md").exists(), "diagnostic.md présent alors que l'audit est complet")
         for nom in ("Lighthouse", "Unlighthouse", "pa11y-ci", "lychee", "advertools"):
             self.exiger(m.get("versions", {}).get(nom), f"version de {nom} absente du manifeste")
 

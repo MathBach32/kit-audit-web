@@ -7,6 +7,11 @@
     DOSSIER/lychee.json → liens_casses.csv, a_verifier.csv, resume.json
   python3 -m liens_resume fusionner DOSSIER
     DOSSIER/par-page/*.json (vérification page par page) → DOSSIER/lychee.json
+  python3 -m liens_resume a-reverifier DOSSIER URL
+    pages à vérifier de nouveau, une par ligne : pages non vérifiées (pages_non_verifiees.txt) et, si au
+    moins SEUIL_BLOCAGE liens internes ont été refusés (429 ou 503 : blocage par le pare-feu de
+    l'hébergeur), les pages qui contiennent ces liens et qui n'ont pas déjà été revérifiées une à une
+    (pages_reverifiees.txt)
 """
 import csv
 import json
@@ -35,6 +40,10 @@ FAMILLES = [  # (motif, libellé) : regroupement lisible des liens « à vérifi
 
 
 REFUS_TEMPORAIRE = "refus temporaire du serveur (protection anti-robots ou surcharge)"
+# Liens internes distincts refusés (429, 503) à partir desquels on conclut à un blocage du poste par le
+# pare-feu de l'hébergeur (des dizaines d'adresses d'un coup), et non à une ressource qui refuse
+# toujours les robots (une ou deux adresses) : les pages concernées sont alors à vérifier de nouveau.
+SEUIL_BLOCAGE = 3
 
 
 def refus_temporaire(code):
@@ -78,21 +87,57 @@ def ecrire(chemin, donnees):
 
 
 def fusionner(dossier):
-    """Réunit les relevés de lychee faits page par page en un seul lychee.json."""
+    """Réunit les relevés de lychee faits page par page en un seul lychee.json. Une page vérifiée de
+    nouveau (reprise) remplace ses liens des relevés précédents : un refus levé ne reste pas compté."""
     d = Path(dossier)
-    total = {"total": 0, "unique": 0, "redirects": 0}
+    redirections = 0
     cartes = {"success_map": {}, "error_map": {}, "excluded_map": {}, "timeout_map": {}}
-    for f in sorted((d / "par-page").glob("*.json"), key=lambda f: int(f.stem)):
-        r = json.loads(f.read_text(encoding="utf-8"))
-        for cle in total:
-            total[cle] += r.get(cle, 0) or 0
+    fichiers = [f for f in (d / "par-page").glob("*.json") if f.stem.isdigit()]
+    for f in sorted(fichiers, key=lambda f: int(f.stem)):
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        redirections += r.get("redirects", 0) or 0
+        sources = {source for cle in cartes for source in (r.get(cle) or {})}
+        for carte in cartes.values():
+            for source in sources:
+                carte.pop(source, None)
         for cle, carte in cartes.items():
             for source, liens in (r.get(cle) or {}).items():
                 carte.setdefault(source, []).extend(liens)
     if not any(cartes.values()):
         return 1
+    liens = [l for carte in cartes.values() for ls in carte.values() for l in ls]
+    total = {"total": len(liens), "unique": len({l.get("url") for l in liens}), "redirects": redirections}
     (d / "lychee.json").write_text(json.dumps({**total, **cartes}, ensure_ascii=False), encoding="utf-8")
     return 0
+
+
+def a_reverifier(dossier, site):
+    """{page : raison} des pages à vérifier de nouveau : non vérifiées (pages_non_verifiees.txt),
+    ou dont des liens internes ont reçu un 429 ou un 503 (blocage par le pare-feu de l'hébergeur, pas
+    un lien cassé : la page est revérifiée en entier lors d'une reprise)."""
+    d = Path(dossier)
+    pages = {}
+    if (d / "pages_non_verifiees.txt").is_file():
+        for page in (d / "pages_non_verifiees.txt").read_text(encoding="utf-8").split():
+            pages[page] = "page non vérifiée (refus du serveur ou relevé interrompu)"
+    try:
+        r = json.loads((d / "lychee.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return pages
+    # une page déjà revérifiée page par page, au débit lent, qui garde des refus : ressources qui
+    # refusent toujours les robots, laissées « à vérifier » plutôt que reprises sans fin
+    reverifiees = set((d / "pages_reverifiees.txt").read_text(encoding="utf-8").split()) \
+        if (d / "pages_reverifiees.txt").is_file() else set()
+    refus = [l for l in lignes(r.get("error_map"), site, "erreur")
+             if l["interne"] and str(l["code"]) in ("429", "503") and l["page"] not in reverifiees]
+    if len({l["lien"] for l in refus}) < SEUIL_BLOCAGE:
+        return pages   # une ressource qui refuse toujours les robots (flux protégé) n'est pas un blocage
+    for page, n in Counter(l["page"] for l in refus).items():
+        pages.setdefault(page, f"{n} lien{'s' if n > 1 else ''} interne{'s' if n > 1 else ''} refusé{'s' if n > 1 else ''} (429 ou 503)")
+    return pages
 
 
 def principal(dossier, site):
@@ -132,6 +177,9 @@ def principal(dossier, site):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "fusionner":
         sys.exit(fusionner(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[1] == "a-reverifier":
+        print("".join(p + "\n" for p in a_reverifier(sys.argv[2], sys.argv[3])), end="")
+        sys.exit(0)
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         sys.exit(2)

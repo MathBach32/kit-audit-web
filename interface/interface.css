@@ -131,11 +131,11 @@ main:focus { outline: none; }
 /* --- Formulaire --- */
 .champ label, legend { display: block; font-weight: 650; margin-bottom: 6px; }
 .facultatif { font-weight: 400; color: var(--encre-2); font-size: 0.9em; }
-input[type="text"], input[type="number"], input[type="search"] {
+input[type="text"], input[type="number"], input[type="search"], select {
   width: 100%; font: inherit; color: var(--encre); background: var(--surface);
   padding: 10px 12px; border: 1px solid var(--bord-champ); border-radius: 9px; min-height: 42px;
 }
-input[type="text"]:focus-visible, input[type="number"]:focus-visible, input[type="search"]:focus-visible {
+input[type="text"]:focus-visible, input[type="number"]:focus-visible, input[type="search"]:focus-visible, select:focus-visible {
   outline: 3px solid var(--focus); outline-offset: 1px; border-color: var(--accent-plein);
 }
 input[aria-invalid="true"] { border-color: var(--rouge); }
@@ -240,6 +240,12 @@ button.lien {
 .note-audit { margin: 0; padding: 8px 10px; border-radius: 9px; font-size: 0.85rem; font-weight: 600; color: var(--orange-texte); background: var(--orange-fond); }
 .resultat-outils { margin: 0; font-size: 0.88rem; color: var(--encre-2); }
 .resultat-outils .echecs { color: var(--rouge-texte); font-weight: 600; }
+.diagnostic { font-size: 0.88rem; border: 1px solid var(--bord-champ); border-radius: 9px; padding: 8px 10px; }
+.diagnostic summary { cursor: pointer; font-weight: 650; }
+.diagnostic summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.diagnostic ul { margin: 6px 0; padding-left: 20px; }
+.diagnostic li { margin: 4px 0; }
+.diagnostic p { margin: 8px 0 0; }
 .audit .actions { margin-top: auto; padding-top: 4px; gap: 8px; }
 
 /* --- Installation --- */
