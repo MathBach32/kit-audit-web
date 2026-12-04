@@ -14,7 +14,10 @@
 #   3. un site entièrement bloqué fait échouer les outils sans mesurer de page d'erreur ;
 #   4. bin/tout --reprendre, une fois le blocage levé, ne refait que ce qui manque (pages nouvellement
 #      trouvées par l'exploration comprises) et rend un audit complet, sans diagnostic ;
-#   5. l'allure prudente espace bien les requêtes de l'exploration.
+#   5. l'allure prudente espace bien les requêtes de l'exploration ;
+#   6. des liens internes refusés en nombre (503 du pare-feu) laissent les liens incomplets, et la
+#      reprise revérifie les pages concernées sans relire ces refus dans le cache de lychee ; une page
+#      du sitemap supprimée (404) n'est pas prise pour une page refusée.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -121,6 +124,25 @@ median = statistics.median(ecarts) if ecarts else 0
 print(f"{'OK' if median >= 0.4 else 'ÉCHEC':<10} débit : écart médian de {median:.2f} s entre les {len(heures)} premières requêtes de la reprise")
 sys.exit(0 if median >= 0.4 else 1)
 PY
+
+# 6. Liens : trois ressources internes refusées (503), puis reprise une fois le refus levé
+printf '/logo.svg - 503\n/document.pdf - 503\n/defi.xml - 503\n' > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --seulement liens --allure normale --sans-reprise --dossier "$T/d/2026-01-01" > "$T/d1.log" 2>&1
+e="$(etat "$T/d/2026-01-01" liens)"
+[ "${e%% *}" = incomplet ] && ok "liens refusés : liens $e (pages à revérifier)" || ko "liens refusés : liens « $e » au lieu d'incomplet"
+grep -q "supprimee.html" "$T/d/2026-01-01/liens/pages_non_verifiees.txt" 2> /dev/null \
+  && ko "liens refusés : page 404 du sitemap prise pour une page refusée" || ok "liens refusés : page 404 du sitemap non reprise"
+: > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --reprendre --dossier "$T/d/2026-01-01" > "$T/d2.log" 2>&1
+c=$?
+e="$(etat "$T/d/2026-01-01" liens)"
+[ "$c" -eq 0 ] && [ "$e" = "reussi 0" ] && ok "liens refusés : reprise complète" || ko "liens refusés : reprise en code $c, liens « $e » (voir $T/d2.log)"
+# refus levé : la reprise ne doit plus voir aucun 503 (un 503 relu dans le cache de lychee en serait un)
+r="$(sed -n '/^=== reprise/,$p' "$T/d/2026-01-01/liens/journal.txt")"
+grep -q "^=== page" <<< "$r" && ! grep -q "^\[503\]" <<< "$r" && ok "liens refusés : pages revérifiées à la reprise, aucun 503 relu" \
+  || ko "liens refusés : reprise sans revérification ou 503 encore vus ($T/d/2026-01-01/liens/journal.txt)"
+! grep -q "logo.svg.*503\|document.pdf.*503" "$T/d/2026-01-01/liens/a_verifier.csv" && ok "liens refusés : anciens refus remplacés par la revérification" \
+  || ko "liens refusés : anciens 503 encore dans a_verifier.csv"
 
 if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$T"; else echo "essais conservés : $T"; fi
 exit "$code"

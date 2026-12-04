@@ -38,12 +38,16 @@ verifier() {
     --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v < /dev/null 2>> "$SORTIE/journal.txt"
 }
 # page_par_page LISTE : vérifie chaque page de LISTE séparément (par-page/N.json, numéros à la suite des
-# relevés existants) ; les pages refusées vont dans pages_non_verifiees.txt, remplacé seulement à la fin
-# (une interruption laisse la liste précédente, plus large). Puis réunit tous les relevés page par page
-# dans lychee.json. Le cache de lychee évite de revérifier un lien d'une page à l'autre ; il est vidé au
-# départ, et les refus 429 et 503 n'y entrent pas, pour qu'un blocage passé soit retesté.
+# relevés existants). Une page sans relevé est soit refusée par le serveur (429, 503, aucune réponse :
+# elle va dans pages_non_verifiees.txt, remplacé seulement à la fin, une interruption laissant la liste
+# précédente, plus large), soit en erreur pour son propre compte (404 d'une page du sitemap supprimée,
+# 500…) : lychee ne lit pas une page d'erreur, il n'y a rien à reprendre. Puis réunit tous les relevés
+# page par page dans lychee.json. Le cache de lychee évite de revérifier un lien d'une page à l'autre ;
+# il est vidé au départ, et les refus 429 et 503 n'y entrent pas, pour qu'un blocage passé soit retesté.
+# En reprise, les pages revérifiées sont notées (pages_reverifiees.txt) : des refus qui persistent
+# sur leurs liens ne relancent pas une reprise sans fin (liens_resume.a_reverifier).
 page_par_page() {
-  local page n
+  local page n en_erreur=0
   mkdir -p "$SORTIE/par-page"
   n="$(find "$SORTIE/par-page" -name '*.json' -printf '%f\n' | sed -n 's/^\([0-9]\{1,\}\)\.json$/\1/p' | sort -n | tail -n 1)"
   n="${n:-0}"
@@ -56,13 +60,22 @@ page_par_page() {
       --cache-exclude-status "429, 503" \
       --cookie-jar "$SORTIE/cookies.json" --host-concurrency 1 --host-request-interval "$LENT" \
       --format json --output "$SORTIE/par-page/$n.json" -v "$page" < /dev/null 2>> "$SORTIE/journal.txt")
-    [ -s "$SORTIE/par-page/$n.json" ] || echo "$page" >> "$SORTIE/pages_non_verifiees.tmp"
+    if [ -s "$SORTIE/par-page/$n.json" ]; then
+      [ -n "$REPRISE" ] && echo "$page" >> "$SORTIE/pages_reverifiees.txt"
+    elif "$PYTHON" -m kit acces "$page" >> "$SORTIE/journal.txt"; then
+      echo "=== page $n en erreur (404, 500…) : rien à vérifier, pas de reprise" >> "$SORTIE/journal.txt"
+      en_erreur=$((en_erreur + 1))
+    else
+      echo "$page" >> "$SORTIE/pages_non_verifiees.tmp"
+    fi
   done < <(pages_restantes "$1")
   mv -f "$SORTIE/pages_non_verifiees.tmp" "$SORTIE/pages_non_verifiees.txt"
   [ -s "$SORTIE/pages_non_verifiees.txt" ] || rm -f "$SORTIE/pages_non_verifiees.txt"
   "$PYTHON" -m liens_resume fusionner "$SORTIE"
   code=$?
+  [ "$en_erreur" -gt 0 ] && journal "$en_erreur page(s) en erreur (404, 500…), sans liens à vérifier : voir liens/journal.txt"
   [ -s "$SORTIE/pages_non_verifiees.txt" ] && journal "$(wc -l < "$SORTIE/pages_non_verifiees.txt") page(s) refusée(s) par le serveur, non vérifiée(s) : liens/pages_non_verifiees.txt, à reprendre (bin/tout --reprendre)"
+  return 0
 }
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/lychee.json" ]; then
   code=0
@@ -79,7 +92,8 @@ if [ -n "$REPRISE" ] && [ -s "$SORTIE/lychee.json" ]; then
     attendre_acces && page_par_page "$SORTIE/pages-a-verifier.txt"
   fi
 else
-  rm -rf -- "$SORTIE/par-page" "$SORTIE/pages_non_verifiees.txt" "$SORTIE/lychee.json" "$SORTIE/.lycheecache"
+  rm -rf -- "$SORTIE/par-page" "$SORTIE/pages_non_verifiees.txt" "$SORTIE/pages_reverifiees.txt" "$SORTIE/lychee.json" \
+    "$SORTIE/.lycheecache"
   verifier "${KIT_ALLURE_LIENS_SIMULTANEES:-2}" "${KIT_ALLURE_LIENS_INTERVALLE:-250ms}"
   code=$?
   if [ "$code" -eq 1 ]; then

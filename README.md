@@ -293,6 +293,15 @@ sous-dossier.
   une page isolée qui renverrait une erreur sans que l'accueil soit bloqué serait testée telle
   quelle. Les captures et le PDF partent d'un profil de navigateur vierge, jamais de celui de
   l'utilisateur.
+- Liens refusés : une page dont trois liens internes ou plus ont reçu un 429 ou un 503 est
+  revérifiée une fois, page par page, à une requête par seconde. Si ces liens sont encore refusés,
+  ce sont des ressources qui refusent toujours les robots : elles restent « à vérifier » dans un
+  navigateur, sans relancer de reprise. Certains pare-feu (o2switch) comptent aussi le volume de
+  requêtes dans la durée, pas seulement le débit : un long relevé peut être bloqué même à l'allure
+  lente. Les débits des allures n'ont pas été mesurés face à ce seuil ; en cas de blocage répété,
+  reprendre plus tard (`--reprendre`) plutôt que relancer tout l'audit. Une page du sitemap en
+  erreur (404 d'une page supprimée, 500) interrompt lychee, qui passe alors page par page ; cette
+  page, sans liens à vérifier, est notée dans `liens/journal.txt` et ne rend pas le relevé incomplet.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

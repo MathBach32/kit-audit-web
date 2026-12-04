@@ -250,7 +250,8 @@ if [ -z "${OPTS[--sans-reprise]:-}" ] && [ -z "$REPRENDRE" ]; then
   if [ "${#A_REPRENDRE[@]}" -gt 0 ]; then
     # outil bloqué par l'hébergeur (exploration, inventaire, liens… qui n'attendent pas d'eux-mêmes) :
     # la reprise se fait à l'allure suivante
-    bloques="$("$PYTHON" -m diagnostic blocage "$DOSSIER_AUDIT" | paste -sd ' ')"
+    # (liens revérifie de toute façon page par page, à une requête par seconde : il ne compte pas ici)
+    bloques="$("$PYTHON" -m diagnostic blocage "$DOSSIER_AUDIT" | grep -vx liens | paste -sd ' ')"
     [ -n "$bloques" ] && dire "blocage par l'hébergeur ($bloques) : allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "blocage constaté ($bloques)")"
     charger_allure > /dev/null 2>&1
     dire "reprise automatique de ce qui manque (${A_REPRENDRE[*]}) dans ${KIT_PAUSE_REPRISE:-60} s, allure $ALLURE"

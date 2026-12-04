@@ -10,7 +10,8 @@
   python3 -m liens_resume a-reverifier DOSSIER URL
     pages à vérifier de nouveau, une par ligne : pages refusées (pages_non_verifiees.txt) et, si au
     moins SEUIL_BLOCAGE liens internes ont été refusés (429 ou 503 : blocage par le pare-feu de
-    l'hébergeur), les pages qui contiennent ces liens
+    l'hébergeur), les pages qui contiennent ces liens et qui n'ont pas déjà été revérifiées une à une
+    (pages_reverifiees.txt)
 """
 import csv
 import json
@@ -126,7 +127,12 @@ def a_reverifier(dossier, site):
         r = json.loads((d / "lychee.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return pages
-    refus = [l for l in lignes(r.get("error_map"), site, "erreur") if l["interne"] and str(l["code"]) in ("429", "503")]
+    # une page déjà revérifiée page par page, au débit lent, qui garde des refus : ressources qui
+    # refusent toujours les robots, laissées « à vérifier » plutôt que reprises sans fin
+    reverifiees = set((d / "pages_reverifiees.txt").read_text(encoding="utf-8").split()) \
+        if (d / "pages_reverifiees.txt").is_file() else set()
+    refus = [l for l in lignes(r.get("error_map"), site, "erreur")
+             if l["interne"] and str(l["code"]) in ("429", "503") and l["page"] not in reverifiees]
     if len({l["lien"] for l in refus}) < SEUIL_BLOCAGE:
         return pages   # une ressource qui refuse toujours les robots (flux protégé) n'est pas un blocage
     for page, n in Counter(l["page"] for l in refus).items():
