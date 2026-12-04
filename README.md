@@ -115,12 +115,15 @@ elle donne accès à l'interface jusqu'à son arrêt.
 ```bash
 bin/tout https://exemple.fr/                       # audit complet + synthèse
 bin/tout exemple.fr --sans psi,unlighthouse        # en sautant des étapes
+bin/tout exemple.fr --allure lente                 # site qui bloque les robots trop rapides
+bin/tout exemple.fr --reprendre                    # dernier audit du site : refaire seulement ce qui manque
 bin/liens exemple.fr --max 200                     # une seule commande
 bin/synthese exemple.fr                            # refaire la synthèse du jour (l'ancienne reste si elle échoue)
 ```
 
 Chaque commande affiche son mode d'emploi avec `--help`. Options communes : `--dossier` (dossier
-d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL) et `--max N`.
+d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max N` et `--reprendre`.
+`bin/tout` finit en code 0 si tout est complet, 1 si un outil est incomplet ou en échec.
 
 | Commande | Outil | Ce qu'elle produit |
 |---|---|---|
@@ -139,6 +142,61 @@ Les pages types sont l'accueil, les quatre pages les moins profondes du sitemap 
 profonde (un article, en général). Les commandes qui parcourent tout le site réutilisent la liste
 des pages HTML trouvée par `seo` (`urls_html.txt` : l'accueil d'abord, puis par profondeur, les
 pages orphelines à la fin), sinon le sitemap.
+
+## Blocages, reprise et diagnostic
+
+Certains hébergeurs bloquent un temps le poste qui envoie trop de requêtes (o2switch « Tiger
+Protect » : page « HTTP 429 Ralentissez », puis négociation TLS refusée ; ailleurs 503, écran
+interstitiel, redirections sans fin). Trois mécanismes évitent qu'un audit reste incomplet.
+
+**Allure.** Toutes les requêtes vers le site suivent une allure (`lib/kit.py`, `ALLURES`) :
+
+| | normale | prudente | lente |
+|---|---|---|---|
+| Exploration SEO (requêtes simultanées, délai) | 4, 0,25 s | 2, 1 s | 1, 3 s |
+| Inventaire (requêtes simultanées, pause) | 4, — | 2, 0,5 s | 1, 2 s |
+| Liens, lychee (par hôte) | 2, 250 ms | 1, 500 ms | 1, 1 s |
+| Accessibilité (pages par lot de pa11y) | toutes | 20 | 5 |
+| Unlighthouse (navigateurs simultanés) | 4 | 2 | 1 |
+| Pause entre deux pages (Lighthouse, captures, lots) | — | 5 s | 15 s |
+| Pause entre deux outils | — | 30 s | 2 min |
+
+L'allure se choisit avec `--allure` (ou dans l'interface) ; sans choix, c'est celle retenue pour le
+site, sinon la normale. Avant chaque page mesurée par le navigateur, le kit vérifie qu'elle répond
+normalement (`attendre_acces`, `lib/commun.sh`). Au premier refus, l'audit passe à l'allure
+suivante, et la retient pour les prochains audits du site dans `resultats/<domaine>/allure.txt`
+(allure, date, raison). Il attend ensuite que le blocage cesse (1, 2, 4 puis 8 minutes,
+`KIT_PAUSES_ACCES`, ou davantage si le serveur le demande par `Retry-After`). Si le refus persiste,
+la page est sautée, jamais mesurée telle quelle : elle reste « à reprendre ». Pour revenir à
+l'allure normale sur un site, passer `--allure normale` (l'audit ralentira encore de lui-même au
+premier refus), ou supprimer son `allure.txt`. À l'allure lente, un audit complet dure nettement
+plus longtemps : compter plusieurs heures pour un site d'une centaine de pages.
+
+**Bilan et reprise.** En fin d'audit, `lib/bilan.py` juge chaque outil sur ses résultats et non sur
+son seul code de retour : *réussi*, *incomplet* (des pages ou des mesures manquent, listées) ou
+*en échec* (`bilan.json`, et `etat` de chaque outil dans `manifeste.json`). Les outils restés
+incomplets pour une cause passagère sont repris une fois, après une pause (`KIT_PAUSE_REPRISE`,
+60 s) ; `--sans-reprise` l'évite. Plus tard, `bin/tout URL --reprendre` (ou le bouton
+« Reprendre ce qui manque » de l'interface) reprend le dernier audit du site, ou celui de
+`--dossier` : seuls les outils incomplets ou en échec sont relancés, et ceux qui le savent
+(liens, accessibilité, Lighthouse, PageSpeed Insights, Unlighthouse, captures) ne refont que ce qui
+leur manque. Si l'exploration SEO reprise trouve des pages jusque-là refusées, les outils qui
+parcourent tout le site les traitent aussi. Les pages ajoutées par une reprise d'Unlighthouse
+figurent dans ses résumés et dans la synthèse, pas dans son rapport consultable.
+
+**Diagnostic.** S'il manque encore quelque chose, `lib/diagnostic.py` rapproche les journaux de
+l'audit d'un catalogue de causes connues (blocage par l'hébergeur, Node introuvable, dépendance
+absente, clé PageSpeed Insights limitée en adresse IP ou à court de quota, navigateur en panne,
+réseau modifié, DNS, délai dépassé, certificat, disque, mémoire, robots.txt, interruption) et écrit
+`diagnostic.md` : causes classées par indices, extraits des journaux, que faire, commande de
+reprise, et une demande prête à coller dans une nouvelle session Claude Code pour enquêter et
+corriger. L'interface l'affiche sur la carte de l'audit (« Causes probables et que faire », bouton
+« Copier la demande pour Claude Code »). Ce document de travail ne figure pas dans la synthèse
+remise au client, qui signale seulement les relevés incomplets.
+
+`tests/reprise.sh` le vérifie avec le site témoin, qui répond 429 sur commande : blocage qui se
+lève (reprise automatique), page bloquée (sautée, diagnostic, allure retenue), site entièrement
+bloqué, puis reprise qui ne refait que ce qui manque, et débit de l'allure prudente.
 
 ## Exploration et contrôles SEO
 
@@ -178,7 +236,8 @@ liens `tel:` et `mailto:`. Elle ne remplace pas un avis d'ergonomie rédigé en 
 Le dossier `tests/site-temoin` contient un petit site dont les défauts sont connus : il déclenche
 chacun des contrôles du catalogue. `tests/verifier.sh` le sert sur un port libre, lance un audit
 complet (sans PageSpeed Insights) et compare les résultats aux défauts attendus
-(`tests/attendus.py`). L'audit tourne comme depuis le menu des applications : le `node` du `PATH`
+(`tests/attendus.py`), puis `tests/reprise.sh` (blocages, reprise, diagnostic et débit). L'audit
+tourne comme depuis le menu des applications : le `node` du `PATH`
 est hors service, et les commandes doivent retrouver le vrai par nvm. Il vérifie aussi la recherche
 de Node (`tests/node.sh`) et, sans écran ni vrai navigateur, l'entrée du menu et le mode lanceur de
 l'interface (`tests/lanceur.sh`). À lancer après chaque mise à jour du kit ou de ses dépendances.
@@ -187,13 +246,15 @@ l'interface (`tests/lanceur.sh`). À lancer après chaque mise à jour du kit ou
 
 ```
 resultats/<domaine>/<AAAA-MM-JJ>/
-├── site.txt, urls_sitemap.txt, urls_html.txt, journal.txt, manifeste.json, refus.tsv (s'il y a lieu)
+├── site.txt, urls_sitemap.txt, urls_html.txt, journal.txt, manifeste.json, bilan.json
+├── refus.tsv, diagnostic.md et diagnostic.json (s'il y a lieu)
 ├── entetes/  seo/  inventaire/  liens/  accessibilite/
 ├── lighthouse/  psi/  unlighthouse/  captures/
 └── synthese/synthese.pdf
 ```
 
-Le dossier `resultats/` n'est **jamais versionné** (données des sites audités). On peut le placer
+`resultats/<domaine>/allure.txt` garde l'allure retenue pour le site après un blocage. Le dossier
+`resultats/` n'est **jamais versionné** (données des sites audités). On peut le placer
 ailleurs avec `KIT_AUDIT_RESULTATS=/chemin`. Relancer une commande le même jour remplace son
 sous-dossier.
 
@@ -211,19 +272,16 @@ sous-dossier.
 ## Limites connues
 
 - Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes.
-- Certains hébergeurs protègent leurs sites contre les robots trop rapides : ils répondent alors par
-  des redirections sans fin (307), des 429 ou des 503, voire bloquent un temps l'adresse du poste
-  (o2switch « Tiger Protect » : page « HTTP 429 Ralentissez », puis négociation TLS refusée). Avant
-  chaque mesure par le navigateur (accessibilité, Lighthouse, Unlighthouse, captures), le kit vérifie
-  que le site répond normalement, sinon attend 1, 2, 4 puis 8 minutes (`KIT_PAUSES_ACCES`). Les
-  refus sont consignés dans `refus.tsv`, et la synthèse signale en tête les relevés incomplets
-  (blocage persistant, pages qu'Unlighthouse a écartées, listées dans `unlighthouse/non_mesurees.txt`,
-  captures absentes). Les captures et le PDF partent d'un profil de navigateur vierge, jamais de
-  celui de l'utilisateur. `bin/liens` limite donc son débit (deux
-  requêtes simultanées et au moins 250 ms d'écart par hôte), garde les cookies de ces protections,
-  et classe ces refus « à vérifier » plutôt que « cassés ». S'il est interrompu, il réessaie une
-  minute plus tard, plus lentement, puis page par page ; les pages refusées sont listées dans
-  `liens/pages_non_verifiees.txt`.
+- Blocages par les hébergeurs : voir [Blocages, reprise et diagnostic](#blocages-reprise-et-diagnostic).
+  Les refus sont consignés dans `refus.tsv` (date, outil, raison, levé ou persistant, adresse), et
+  la synthèse signale en tête les relevés incomplets. `bin/liens` garde les cookies des protections
+  anti-robots et classe leurs refus « à vérifier » plutôt que « cassés » ; s'il est interrompu, il
+  réessaie une minute plus tard, plus lentement, puis page par page (pages refusées dans
+  `liens/pages_non_verifiees.txt`). pa11y ne voit pas le code de réponse des pages : un lot de
+  pages pendant lequel le site s'est mis à refuser l'accès est écarté et reste à reprendre, mais
+  une page isolée qui renverrait une erreur sans que l'accueil soit bloqué serait testée telle
+  quelle. Les captures et le PDF partent d'un profil de navigateur vierge, jamais de celui de
+  l'utilisateur.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

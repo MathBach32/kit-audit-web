@@ -49,7 +49,7 @@ tester() {
     fi
     # pa11y-ci renvoie 2 quand il trouve des problèmes : ce n'est pas une panne
     if [ "$code" -le 2 ] && [ -s "$SORTIE/lots/$n.json" ]; then
-      "$PYTHON" -m a11y_resume fusionner "$SORTIE" "$SORTIE/lots/$n.json"
+      "$PYTHON" -m a11y_resume fusionner "$SORTIE" "$SORTIE/lots/$n.json" --pages "$lot"
     else
       journal "pa11y-ci a échoué sur $(wc -l < "$lot") page(s) (code $code, voir journal.txt)"
       echo "pa11y-ci : échec (code $code) sur $(wc -l < "$lot") page(s)" >> "$SORTIE/journal.txt"

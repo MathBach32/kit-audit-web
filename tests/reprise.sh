@@ -58,7 +58,7 @@ for outil in seo lighthouse captures; do
   case "$outil:$e" in seo:"incomplet 1"|lighthouse:"incomplet 2"|captures:"incomplet 2") ok "page bloquée : $outil $e" ;;
     *) ko "page bloquée : $outil « $e » (attendu incomplet, la seule page contact.html)" ;; esac
 done
-grep -q "contact" "$T/b/2026-01-01/lighthouse/journal.txt" 2> /dev/null && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
+grep -q "ERR contact.html mobile : page refusée" "$T/b1.log" && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
   && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
 grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
   && grep -q "nouvelle session Claude Code" "$T/b/2026-01-01/diagnostic.md" && ok "diagnostic : blocage désigné, commande de reprise et demande pour Claude Code" \
@@ -96,7 +96,7 @@ grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" && ko "sy
   || ok "synthèse : plus de relevés incomplets après la reprise"
 
 # 5. Débit : à l'allure prudente (délai de 1 s), l'exploration de la reprise espace ses requêtes
-grep -q "'DOWNLOAD_DELAY': 1" "$T/b/2026-01-01/seo/scrapy.log" && ok "débit : Scrapy réglé sur l'allure prudente" \
+grep -Eq "'DOWNLOAD_DELAY': '?1(\.0)?'?[,}]" "$T/b/2026-01-01/seo/scrapy.log" && ok "débit : Scrapy réglé sur l'allure prudente" \
   || ko "débit : délai de l'allure prudente absent des réglages de Scrapy"
 PYTHONPATH="$RACINE/lib" "$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
 import statistics, sys
