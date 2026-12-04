@@ -533,21 +533,22 @@ class Synthese:
 
     # --- Assemblage ------------------------------------------------------------------------------
     def fiabilite(self):
-        """Avertissements sur la fiabilité des relevés : refus du serveur pendant l'audit (refus.tsv,
-        écrit par attendre_acces de lib/commun.sh), pages non mesurées, captures manquantes."""
-        alertes, refus = [], [l.split("\t") for l in self.lire_texte("refus.tsv").splitlines() if l.count("\t") >= 3]
-        persistants = sorted({o for _, o, _, etat in refus if etat == "persistant"})
+        """Avertissements sur la fiabilité des relevés : outils incomplets ou en échec (bilan,
+        lib/bilan.py) et refus du serveur pendant l'audit (refus.tsv, écrit par attendre_acces de
+        lib/commun.sh). Un blocage levé ensuite par une reprise n'est plus signalé comme persistant."""
+        from bilan import bilan
+        etats = bilan(self.d)["outils"]
+        incomplets = {o: e for o, e in etats.items() if e["etat"] != "reussi"}
+        alertes = [f"{OUTILS.get(o, o)} : {e['resume']}" for o, e in incomplets.items()]
+        refus = [l.split("\t") for l in self.lire_texte("refus.tsv").splitlines() if l.count("\t") >= 3]
+        persistants = sorted({r[1] for r in refus if r[3] == "persistant" and r[1] in incomplets})
         if persistants:
-            alertes.append(f"le serveur a refusé l'accès pendant l'audit ({refus[-1][2]}), sans lever ce blocage à temps : "
-                           f"les mesures de {', '.join(persistants)} sont faussées ou incomplètes et sont à relancer plus tard")
+            alertes.insert(0, f"le serveur a refusé l'accès pendant l'audit ({refus[-1][2]}), sans lever ce blocage à temps : "
+                              f"les mesures de {', '.join(persistants)} sont incomplètes et sont à reprendre plus tard")
         elif refus:
-            alertes.append(f"le serveur a bloqué temporairement le poste d'audit à {len(refus)} reprise(s) ({refus[0][2]}) ; "
-                           "les mesures ont repris une fois le blocage levé")
-        u = lire_json(self.d / "unlighthouse/resume.json") or {}
-        if u.get("non_mesurees"):
-            alertes.append(f"{u['non_mesurees']} page(s) non mesurée(s) par Unlighthouse")
-        if (self.d / "captures").is_dir() and not any((self.d / "captures").glob("*.png")):
-            alertes.append("aucune capture d'écran produite")
+            alertes.insert(0, f"le serveur a bloqué temporairement le poste d'audit à {len(refus)} reprise(s) ({refus[0][2]}) ; "
+                              "les mesures ont repris une fois le blocage levé" + (", à une allure plus lente" if any(
+                                  r[3] == "persistant" for r in refus) else ""))
         return alertes
 
     def lire_texte(self, nom):

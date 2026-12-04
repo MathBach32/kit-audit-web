@@ -11,7 +11,8 @@
 #   --pages      pages à analyser (défaut : pages HTML trouvées par bin/seo, sinon le sitemap)
 #   --max        nombre maximal de pages
 #   --reprendre  garde le relevé déjà fait et ne vérifie, page par page, que les pages refusées
-#                (pages_non_verifiees.txt) ; sans relevé, vérification complète
+#                (pages_non_verifiees.txt) et celles apparues depuis dans l'exploration SEO ; sans
+#                relevé, vérification complète
 #
 # Débit selon l'allure de l'audit (lib/kit.py, ALLURES) : 2 requêtes simultanées et 250 ms d'écart
 # par hôte à l'allure normale, 1 et 500 ms à l'allure prudente, 1 et 1 s à l'allure lente. Les refus
@@ -56,11 +57,13 @@ page_par_page() {
 }
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/lychee.json" ]; then
   code=0
-  if [ -s "$SORTIE/pages_non_verifiees.txt" ]; then
-    journal "$(wc -l < "$SORTIE/pages_non_verifiees.txt") page(s) à vérifier de nouveau"
+  # pages refusées la dernière fois, et pages apparues depuis dans l'exploration SEO
+  cat "$SORTIE/pages_non_verifiees.txt" "$SORTIE/pages-nouvelles.txt" 2> /dev/null | sort -u > "$SORTIE/pages-a-verifier.txt"
+  if [ -s "$SORTIE/pages-a-verifier.txt" ]; then
+    journal "$(wc -l < "$SORTIE/pages-a-verifier.txt") page(s) à vérifier"
     # relevé complet de la première passe gardé comme premier relevé « page par page »
     [ -d "$SORTIE/par-page" ] || { mkdir -p "$SORTIE/par-page"; cp "$SORTIE/lychee.json" "$SORTIE/par-page/0.json"; }
-    mv -f "$SORTIE/pages_non_verifiees.txt" "$SORTIE/pages-a-verifier.txt"
+    rm -f "$SORTIE/pages_non_verifiees.txt"
     attendre_acces || cp "$SORTIE/pages-a-verifier.txt" "$SORTIE/pages_non_verifiees.txt"
     [ -s "$SORTIE/pages_non_verifiees.txt" ] || page_par_page "$SORTIE/pages-a-verifier.txt"
   fi

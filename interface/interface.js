@@ -11,7 +11,7 @@ const JETON = document.querySelector('meta[name="kit-jeton"]').content;
 const ONGLETS = ["nouvel", "suivi", "audits", "installation"];
 const ETATS = {   // état d'un outil → [libellé, couleur de pastille]
   attente: ["En attente", "gris"], en_cours: ["En cours", "bleu"], reussi: ["Réussi", "vert"],
-  echec: ["Échec", "rouge"], interrompu: ["Interrompu", "orange"],
+  echec: ["Échec", "rouge"], interrompu: ["Interrompu", "orange"], incomplet: ["Incomplet", "orange"],
 };
 const STATUTS = {
   en_cours: ["En cours", "bleu"], termine: ["Terminé", "vert"], termine_echecs: ["Terminé avec des échecs", "orange"],
@@ -214,7 +214,7 @@ async function lancerAudit(evenement) {
   if (!choisis.length) return signaler("Cocher au moins un outil.", $("#tout-cocher"));
   bouton.disabled = true;
   try {
-    const t = await api("/api/audits", { url: url.value.trim(), outils: choisis, max: $("#max").value, voisins: $("#voisins").value });
+    const t = await api("/api/audits", { url: url.value.trim(), outils: choisis, max: $("#max").value, voisins: $("#voisins").value, allure: $("#allure").value });
     suivre(t);
     afficherOnglet("suivi", { focus: "titre" });
     annoncer("Audit lancé.");
@@ -261,14 +261,18 @@ function fermerFlux() {
 const pluriel = (n, mot) => `${n}\u00a0${mot}${n > 1 ? "s" : ""}`;
 
 function statutTravail(t) {   // [libellé, couleur] du statut global, calculé par le serveur à partir des outils
-  const echecs = t.echecs || [];
-  if (t.statut === "termine_echecs") return [`Terminé avec ${pluriel(echecs.length, "échec")}`, "orange"];
-  if (t.statut === "echec" && t.genre === "audit" && t.code === 0) return ["Échec : synthèse non produite", "rouge"];
+  const echecs = t.echecs || [], incomplets = t.incomplets || [];
+  if (t.statut === "termine_echecs") {
+    const s = incomplets.length > 1 ? "s" : "";
+    const parties = [echecs.length ? pluriel(echecs.length, "échec") : "", incomplets.length ? `${incomplets.length}\u00a0outil${s} incomplet${s}` : ""];
+    return [`Terminé avec ${parties.filter(Boolean).join(" et ") || "des manques"}`, "orange"];
+  }
+  if (t.statut === "echec" && t.genre !== "pdf" && t.code === 0) return ["Échec : synthèse non produite", "rouge"];
   return STATUTS[t.statut] || [t.statut, "gris"];
 }
 
 function messageFin(t) {
-  const echecs = t.echecs || [];
+  const echecs = t.echecs || [], manques = [...echecs, ...(t.incomplets || [])];
   if (t.genre === "pdf") {
     if (t.statut === "termine") return "Synthèse regénérée.";
     if (t.statut === "arrete") return "Regénération arrêtée.";
@@ -276,8 +280,8 @@ function messageFin(t) {
       : `Échec de la regénération (code ${t.code}) : voir le journal.`;
   }
   return {
-    termine: "Audit terminé.", arrete: "Audit arrêté.",
-    termine_echecs: `Audit terminé avec ${pluriel(echecs.length, "échec")} : ${echecs.join(", ")}.`,
+    termine: t.genre === "reprise" ? "Reprise terminée : l'audit est complet." : "Audit terminé.", arrete: "Audit arrêté.",
+    termine_echecs: `${t.genre === "reprise" ? "Reprise terminée" : "Audit terminé"} ; incomplet ou en échec : ${manques.join(", ")}. Causes probables dans l'onglet Audits passés.`,
     echec: t.code === 0 ? "Échec : synthèse non produite (voir le journal)." : `Échec de l'audit (code ${t.code}) : voir le journal.`,
   }[t.statut] || "Audit terminé.";
 }
@@ -296,7 +300,7 @@ function afficherTravail(t) {
   const maintenant = Date.now() / 1000, actif = t.statut === "en_cours" && !coupe;
   $("#suivi-vide").hidden = true;
   $("#suivi").hidden = false;
-  changer($("#suivi-genre"), t.genre === "pdf" ? "Regénération de la synthèse" : "Audit complet");
+  changer($("#suivi-genre"), { pdf: "Regénération de la synthèse", reprise: "Reprise de ce qui manque" }[t.genre] || "Audit complet");
   changer($("#suivi-site"), t.site);
   const temps = coupe ? "état inconnu depuis la perte de connexion" : actif ? `en cours depuis ${duree(maintenant - t.debut)}`
     : `terminé à ${formatHeure.format(new Date(t.fin * 1000))}, durée ${duree(t.fin - t.debut)}`;
@@ -430,10 +434,45 @@ function saisieFiltre() {   // masquage immédiat, résumé lu une fois la frapp
 }
 
 function resumeOutils(a) {
-  const n = a.reussis.length;
-  if (!n && !a.echecs.length) return "Manifeste absent : audit incomplet ou lancé commande par commande.";
+  const n = a.reussis.length, incomplets = a.incomplets || [];
+  if (!n && !a.echecs.length && !incomplets.length) return "Manifeste absent : audit incomplet ou lancé commande par commande.";
   return [`${n} outil${n > 1 ? "s" : ""} réussi${n > 1 ? "s" : ""}`,
+    incomplets.length ? el("span", { classe: "echecs" }, ` · incomplet : ${incomplets.map((o) => o.libelle).join(", ")}`) : null,
     a.echecs.length ? el("span", { classe: "echecs" }, ` · échec : ${a.echecs.map((o) => o.libelle).join(", ")}`) : null];
+}
+
+function blocDiagnostic(a, de) {   // causes probables et remèdes, repliés ; demande pour Claude Code à copier
+  const diag = a.diagnostic;
+  if (!diag || !diag.outils.length) return null;
+  return el("details", { classe: "diagnostic" },
+    el("summary", {}, "Causes probables et que faire"),
+    el("ul", {}, diag.outils.map((o) => el("li", {},
+      el("strong", {}, `${o.libelle} : `), `${o.resume}.`,
+      el("ul", {}, o.causes.map((c, i) => el("li", {}, i === 0 ? el("strong", {}, c.libelle) : c.libelle, ` — ${c.remede}`)))))),
+    diag.demande ? el("p", {},
+      el("button", { type: "button", classe: "bouton petit", "aria-label": `Copier la demande pour Claude Code ${de}`, onclick: () => copierDemande(diag.demande) },
+        "Copier la demande pour Claude Code"),
+      el("span", { classe: "aide" }, " à coller dans une nouvelle session pour enquêter et corriger.")) : null,
+    el("p", { classe: "aide" }, `Détail et indices relevés dans les journaux : diagnostic.md, dans le dossier de l'audit.`));
+}
+
+async function copierDemande(texte) {
+  try {
+    await navigator.clipboard.writeText(texte);
+    annoncer("Demande copiée : la coller dans une nouvelle session Claude Code.");
+  } catch {
+    window.prompt("Copier la demande (Ctrl+C) :", texte);
+  }
+}
+
+async function reprendre(a) {
+  try {
+    suivre(await api("/api/reprendre", { domaine: a.domaine, date: a.date }));
+    afficherOnglet("suivi", { focus: "titre" });
+    annoncer("Reprise lancée : seuls les outils incomplets ou en échec sont relancés, pour ce qui leur manque.");
+  } catch (e) {
+    annoncer(e.message);
+  }
 }
 
 function carteAudit(a, rang) {
@@ -456,7 +495,10 @@ function carteAudit(a, rang) {
     a.chiffres.length ? el("div", { classe: "chiffres" }, a.chiffres.slice(0, 4).map((c) =>
       el("div", { classe: "chiffre" }, el("div", { classe: "val" }, c.valeur), el("div", { classe: "lib" }, c.libelle)))) : null,
     el("p", { classe: "resultat-outils" }, resumeOutils(a)),
+    blocDiagnostic(a, de),
     el("div", { classe: "pied actions" },
+      (a.incomplets || []).length || a.echecs.length
+        ? el("button", { type: "button", classe: "bouton petit principal", disabled: occupe || a.occupe, "aria-label": `Reprendre ce qui manque à l'audit ${de}`, onclick: () => reprendre(a) }, "Reprendre ce qui manque") : null,
       a.synthese ? el("a", { classe: "bouton petit", href: `${base}synthese.html`, target: "_blank", rel: "noopener", "aria-label": `Ouvrir la synthèse ${de}` }, "Ouvrir la synthèse") : null,
       a.pdf ? el("a", { classe: "bouton petit", href: `${base}synthese.pdf?v=${encodeURIComponent(a.pdf_date || "")}`, target: "_blank", rel: "noopener", "aria-label": `Ouvrir le PDF ${de}` }, "Ouvrir le PDF") : null,
       el("button", { type: "button", classe: "bouton petit", disabled: occupe || a.occupe, "aria-label": `Regénérer la synthèse ${de}`, onclick: () => regenerer(a) }, "Regénérer la synthèse"),

@@ -9,9 +9,9 @@
 #   --pages      pages à mesurer (défaut : pages HTML trouvées par bin/seo, sinon le sitemap ;
 #                sans liste, Unlighthouse explore lui-même le site)
 #   --max        nombre maximal de pages (défaut 500)
-#   --reprendre  garde les pages déjà mesurées et ne mesure que celles qu'Unlighthouse a écartées
-#                (non_mesurees.txt) ; elles s'ajoutent à ci-result.json et aux résumés, pas au
-#                rapport consultable
+#   --reprendre  garde les pages déjà mesurées et ne mesure que les autres (écartées par Unlighthouse,
+#                ou apparues depuis dans l'exploration SEO) ; elles s'ajoutent à ci-result.json et aux
+#                résumés, pas au rapport consultable
 #
 # Navigateurs simultanés selon l'allure de l'audit (4, 2 ou 1 : lib/kit.py, ALLURES).
 #
@@ -79,10 +79,11 @@ mesurer() {
 }
 CODE=""
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/rapport/ci-result.json" ]; then
-  if [ -s "$SORTIE/non_mesurees.txt" ]; then
-    journal "$(wc -l < "$SORTIE/non_mesurees.txt") page(s) à mesurer de nouveau"
+  "$PYTHON" -m unlighthouse_resume manquantes "$SORTIE" > "$SORTIE/pages-a-mesurer.txt"
+  if [ -s "$SORTIE/pages-a-mesurer.txt" ]; then
+    journal "$(wc -l < "$SORTIE/pages-a-mesurer.txt") page(s) à mesurer de nouveau"
     complement="$SORTIE/complements/$(date +%H%M%S)"
-    attendre_acces && mesurer "$complement" --urls "$(chemins "$SORTIE/non_mesurees.txt")"
+    attendre_acces && mesurer "$complement" --urls "$(chemins "$SORTIE/pages-a-mesurer.txt")"
     if [ -s "$complement/rapport/ci-result.json" ]; then
       "$PYTHON" -m unlighthouse_resume fusionner "$SORTIE" "$complement/rapport/ci-result.json"
     else

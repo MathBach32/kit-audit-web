@@ -14,6 +14,7 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
   python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces() ;
                                      2e ligne « attendre N » si le serveur demande N secondes (Retry-After)
   python3 -m kit allure DOSSIER    → allure de l'audit (voir allure()) puis ses réglages, « CLÉ=valeur »
+                                     (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
   python3 -m kit ralentir DOSSIER RAISON → passe l'audit (et le site, pour les prochains audits) à
                                      l'allure suivante après un refus du site ; affiche la nouvelle allure
 """
@@ -382,8 +383,11 @@ def _principal(argv):
     if len(argv) == 3 and argv[1] == "allure":
         nom = allure(argv[2])
         print(nom)
+        plafond = os.environ.get("KIT_PAUSES_MAX", "")   # tests : pauses écourtées
         for cle, valeur in ALLURES[nom].items():
-            print(f"KIT_ALLURE_{cle.upper()}={valeur}")
+            if plafond and cle.startswith("pause_"):
+                valeur = min(valeur, float(plafond))
+            print(f"KIT_ALLURE_{cle.upper()}={valeur:g}" if isinstance(valeur, float) else f"KIT_ALLURE_{cle.upper()}={valeur}")
         return 0
     if len(argv) == 4 and argv[1] == "ralentir":
         print(ralentir(argv[2], argv[3]))

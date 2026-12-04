@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SIM32 (EURL SERVICES INFORMATIQUES MIELAN 32) <https://sim32.fr>
+# Sous licence EUPL v. 1.2 — dépôt d'origine : https://github.com/MathBach32/kit-audit-web
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Test des blocages par l'hébergeur : le site témoin répond 429 « Ralentissez » sur commande
+# (KIT_TEMOIN_REFUS, tests/serveur_temoin.py). Vérifie que :
+#   1. un blocage qui se lève est rattrapé par la reprise automatique de bin/tout, qui ne refait que
+#      la page manquante ;
+#   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète » ; l'audit ralentit et
+#      retient son allure pour le site ; le diagnostic désigne le blocage ;
+#   3. un site entièrement bloqué fait échouer les outils sans mesurer de page d'erreur ;
+#   4. bin/tout --reprendre, une fois le blocage levé, ne refait que ce qui manque (pages nouvellement
+#      trouvées par l'exploration comprises) et rend un audit complet, sans diagnostic ;
+#   5. l'allure prudente espace bien les requêtes de l'exploration.
+# Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
+#
+# Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
+set -uo pipefail
+RACINE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PYTHON="$RACINE/.venv/bin/python"; [ -x "$PYTHON" ] || PYTHON=python3
+GARDER=0; [ "${1:-}" = --garder ] && GARDER=1
+[ -z "${TMPDIR:-}" ] || [ "${#TMPDIR}" -le 60 ] || export TMPDIR=/tmp   # même garde que lib/commun.sh (socket de Chrome)
+PORT="$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+T="$(mktemp -d "${TMPDIR:-/tmp}/kit-reprise.XXXXXX")"
+URL="http://127.0.0.1:$PORT/"
+: > "$T/refus.txt"
+KIT_TEMOIN_REFUS="$T/refus.txt" KIT_TEMOIN_JOURNAL="$T/requetes.tsv" python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$T/serveur.log" 2>&1 &
+SERVEUR=$!
+trap 'kill "$SERVEUR" 2> /dev/null' EXIT
+for _ in $(seq 50); do curl -sf -o /dev/null "$URL" && break; sleep 0.2; done
+export KIT_PAUSES_ACCES="1 1" KIT_PAUSES_MAX=0 KIT_PAUSE_REPRISE=0
+code=0
+ok() { echo "OK         $*"; }
+ko() { echo "ÉCHEC      $*"; code=1; }
+etat() { PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import json, sys
+b = json.load(open(sys.argv[1] + "/bilan.json"))["outils"].get(sys.argv[2], {})
+print(b.get("etat", "absent"), len(b.get("manquants", [])))' "$1" "$2"; }
+echo "site témoin : $URL ; essais dans $T"
+
+# 1. Blocage qui se lève : contact.html refusée trois fois, puis servie
+echo "/contact.html 3" > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --seulement captures --allure normale --dossier "$T/a" > "$T/a.log" 2>&1
+c=$?
+[ "$c" -eq 0 ] && [ "$(etat "$T/a" captures)" = "reussi 0" ] && ok "blocage passager : captures complètes après la reprise automatique" \
+  || ko "blocage passager : code $c, captures « $(etat "$T/a" captures) » (voir $T/a.log)"
+grep -q "reprise automatique de ce qui manque (captures)" "$T/a.log" && ok "reprise automatique annoncée" || ko "reprise automatique absente ($T/a.log)"
+[ "$(grep -c "OK  .* (déjà faite)" "$T/a.log")" -ge 4 ] && ok "reprise automatique : captures déjà faites gardées" || ko "reprise automatique : captures refaites ($T/a.log)"
+[ ! -e "$T/a/diagnostic.md" ] && ok "pas de diagnostic pour un audit complet" || ko "diagnostic.md présent alors que l'audit est complet"
+
+# 2. Page bloquée durablement : sautée, incomplète, diagnostic « blocage », allure ralentie et retenue
+echo "/contact.html" > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --seulement seo,lighthouse,captures --allure normale --sans-reprise --dossier "$T/b/2026-01-01" > "$T/b1.log" 2>&1
+c=$?
+[ "$c" -eq 1 ] && ok "page bloquée : bin/tout finit en code 1" || ko "page bloquée : code $c au lieu de 1"
+for outil in seo lighthouse captures; do
+  e="$(etat "$T/b/2026-01-01" "$outil")"
+  case "$outil:$e" in seo:"incomplet 1"|lighthouse:"incomplet 2"|captures:"incomplet 2") ok "page bloquée : $outil $e" ;;
+    *) ko "page bloquée : $outil « $e » (attendu incomplet, la seule page contact.html)" ;; esac
+done
+grep -q "contact" "$T/b/2026-01-01/lighthouse/journal.txt" 2> /dev/null && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
+  && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
+grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
+  && grep -q "nouvelle session Claude Code" "$T/b/2026-01-01/diagnostic.md" && ok "diagnostic : blocage désigné, commande de reprise et demande pour Claude Code" \
+  || ko "diagnostic incomplet ou absent ($T/b/2026-01-01/diagnostic.md)"
+grep -qx "lente\|prudente" <(cut -f1 "$T/b/allure.txt" 2> /dev/null) && ok "allure ralentie retenue pour le site ($(cut -f1 "$T/b/allure.txt"))" \
+  || ko "allure du site non retenue ($T/b/allure.txt)"
+grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" 2> /dev/null && ok "synthèse : relevés incomplets signalés" \
+  || ko "synthèse : relevés incomplets non signalés"
+
+# 3. Site entièrement bloqué : accessibilité et Unlighthouse en échec, sans mesure d'une page de refus
+echo "*" > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --seulement accessibilite,unlighthouse --sans-reprise --dossier "$T/b/2026-01-01" > "$T/b2.log" 2>&1
+for outil in accessibilite unlighthouse; do
+  e="$(etat "$T/b/2026-01-01" "$outil")"
+  [ "${e%% *}" = echec ] && ok "site bloqué : $outil en échec" || ko "site bloqué : $outil « $e » au lieu d'échec"
+done
+
+# 4. Reprise une fois le blocage levé : seulement ce qui manque, à l'allure prudente
+: > "$T/refus.txt"
+rm -f "$T/b/allure.txt" "$T/b/2026-01-01/.allure"    # pour mesurer le débit de l'allure prudente
+debut="$(date +%s.%N)"
+"$RACINE/bin/tout" "$URL" --reprendre --allure prudente --dossier "$T/b/2026-01-01" > "$T/b3.log" 2>&1
+c=$?
+[ "$c" -eq 0 ] && ok "reprise : bin/tout --reprendre finit en code 0" || ko "reprise : code $c (voir $T/b3.log)"
+for outil in seo lighthouse captures accessibilite unlighthouse; do
+  e="$(etat "$T/b/2026-01-01" "$outil")"
+  [ "$e" = "reussi 0" ] && ok "reprise : $outil complet" || ko "reprise : $outil « $e »"
+done
+n="$(sed -n '/=== lighthouse/,/=== captures/p' "$T/b3.log" | grep -c '\] OK  ')"
+[ "$n" -eq 2 ] && ok "reprise : Lighthouse n'a refait que les 2 mesures manquantes" || ko "reprise : Lighthouse a fait $n mesure(s) au lieu de 2"
+grep -q "contact.html" "$T/b/2026-01-01/accessibilite/pages.txt" && ok "reprise : page retrouvée par l'exploration ajoutée à l'accessibilité" \
+  || ko "reprise : contact.html absente des pages de l'accessibilité"
+[ ! -e "$T/b/2026-01-01/diagnostic.md" ] && ok "reprise : diagnostic retiré, l'audit est complet" || ko "reprise : diagnostic.md encore présent"
+grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" && ko "synthèse : relevés incomplets encore signalés après la reprise" \
+  || ok "synthèse : plus de relevés incomplets après la reprise"
+
+# 5. Débit : à l'allure prudente (délai de 1 s), l'exploration de la reprise espace ses requêtes
+grep -q "'DOWNLOAD_DELAY': 1" "$T/b/2026-01-01/seo/scrapy.log" && ok "débit : Scrapy réglé sur l'allure prudente" \
+  || ko "débit : délai de l'allure prudente absent des réglages de Scrapy"
+PYTHONPATH="$RACINE/lib" "$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
+import statistics, sys
+heures = sorted(h for l in open(sys.argv[1]) if (h := float(l.split("\t")[0])) >= float(sys.argv[2]))[:20]
+ecarts = [b - a for a, b in zip(heures, heures[1:])]
+median = statistics.median(ecarts) if ecarts else 0
+print(f"{'OK' if median >= 0.4 else 'ÉCHEC':<10} débit : écart médian de {median:.2f} s entre les {len(heures)} premières requêtes de la reprise")
+sys.exit(0 if median >= 0.4 else 1)
+PY
+
+if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$T"; else echo "essais conservés : $T"; fi
+exit "$code"

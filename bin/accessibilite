@@ -41,6 +41,12 @@ tester() {
     "$PYTHON" -m a11y_resume config "$lot" "$SORTIE/configuration.json"
     pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/lots/$n.json" 2>> "$SORTIE/journal.txt"
     code=$?
+    # pa11y ne voit pas le code de réponse : un site qui s'est mis à refuser l'accès pendant le lot
+    # a pu être testé sur sa page de refus ; le lot est alors écarté, ses pages restent à tester
+    if ! "$PYTHON" -m kit acces "$SITE_URL" > /dev/null; then
+      journal "le site refuse l'accès après un lot de $(wc -l < "$lot") page(s) : résultats écartés, pages à reprendre"
+      rm -f "$SORTIE/lots/$n.json"; retour=1; continue
+    fi
     # pa11y-ci renvoie 2 quand il trouve des problèmes : ce n'est pas une panne
     if [ "$code" -le 2 ] && [ -s "$SORTIE/lots/$n.json" ]; then
       "$PYTHON" -m a11y_resume fusionner "$SORTIE" "$SORTIE/lots/$n.json"

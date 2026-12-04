@@ -155,13 +155,24 @@ urls_sitemap() {
 # --pages, pages HTML trouvées par bin/seo (liens et sitemap, l'accueil d'abord), la liste
 # urls_html_advertools.txt des dossiers produits par une version antérieure du kit, le sitemap,
 # sinon l'accueil. --max N limite le nombre de pages (les moins profondes d'abord). En reprise, la
-# liste de l'exécution précédente de l'outil est gardée : on complète les mêmes pages.
+# liste de l'exécution précédente de l'outil est gardée et complétée des pages apparues depuis dans la
+# source (exploration SEO reprise), qui sont aussi notées dans $SORTIE/pages-nouvelles.txt.
 pages_a_auditer() {
   local f source=""
-  if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then echo "$SORTIE/pages.txt"; return 0; fi
   for f in "${OPTS[--pages]:-}" "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt" "$(urls_sitemap)"; do
     if [ -n "$f" ] && [ -s "$f" ]; then source="$f"; break; fi
   done
+  if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
+    : > "$SORTIE/pages-nouvelles.txt"
+    if [ -n "$source" ]; then
+      local place=$(( ${OPTS[--max]:-100000} - $(wc -l < "$SORTIE/pages.txt") ))
+      [ "$place" -gt 0 ] && grep -v '^\s*\(#\|$\)' "$source" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
+      cat "$SORTIE/pages-nouvelles.txt" >> "$SORTIE/pages.txt"
+      [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) apparue(s) depuis la première exécution, ajoutée(s)"
+    fi
+    echo "$SORTIE/pages.txt"
+    return 0
+  fi
   if [ -n "$source" ]; then
     grep -v '^\s*\(#\|$\)' "$source" | head -n "${OPTS[--max]:-100000}" > "$SORTIE/pages.txt"
   else

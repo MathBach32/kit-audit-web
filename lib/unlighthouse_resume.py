@@ -7,6 +7,8 @@
     DOSSIER/rapport/ci-result.json → resume.csv (une ligne par page) et resume.json (moyennes)
     DOSSIER/pages.txt (pages demandées) → non_mesurees.txt : pages qu'Unlighthouse a écartées
     (erreur, page refusée par le serveur ou remplacée par un écran interstitiel)
+  python3 -m unlighthouse_resume manquantes DOSSIER
+    pages de pages.txt absentes de rapport/ci-result.json, une par ligne
   python3 -m unlighthouse_resume fusionner DOSSIER COMPLEMENT.json
     ajoute à DOSSIER/rapport/ci-result.json les pages mesurées par une reprise (bin/unlighthouse
     --reprendre) et recalcule les moyennes ; le rapport consultable n'est pas modifié
@@ -46,6 +48,22 @@ def fusionner(dossier, complement):
     return 0
 
 
+def chemin(url):
+    p = urllib.parse.urlsplit(url)
+    return (p.path or "/") + ("?" + p.query if p.query else "")
+
+
+def manquantes(dossier):
+    """Pages demandées (pages.txt) absentes de rapport/ci-result.json."""
+    d = Path(dossier)
+    demandees = lire_liste(d / "pages.txt") if (d / "pages.txt").exists() else []
+    try:
+        mesurees = {p["path"] for p in json.loads((d / "rapport/ci-result.json").read_text(encoding="utf-8"))["routes"]}
+    except (OSError, ValueError, KeyError):
+        return demandees
+    return [u for u in demandees if chemin(u) not in mesurees]
+
+
 def principal(dossier):
     d = Path(dossier)
     r = json.loads((d / "rapport/ci-result.json").read_text(encoding="utf-8"))
@@ -60,7 +78,6 @@ def principal(dossier):
                         valeur(m.get("total-blocking-time"), 1, 0)])
     mesurees = {p["path"] for p in r["routes"]}
     demandees = lire_liste(d / "pages.txt") if (d / "pages.txt").exists() else []
-    chemin = lambda u: (lambda p: (p.path or "/") + ("?" + p.query if p.query else ""))(urllib.parse.urlsplit(u))
     # une seule page demandée : Unlighthouse a exploré le site lui-même, rien à comparer
     non_mesurees = [u for u in demandees if chemin(u) not in mesurees] if len(demandees) > 1 else []
     (d / "non_mesurees.txt").write_text("".join(u + "\n" for u in non_mesurees), encoding="utf-8")
@@ -79,6 +96,9 @@ def principal(dossier):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "manquantes":
+        print("".join(u + "\n" for u in manquantes(sys.argv[2])), end="")
+        sys.exit(0)
     if len(sys.argv) == 4 and sys.argv[1] == "fusionner":
         sys.exit(fusionner(sys.argv[2], sys.argv[3]))
     sys.exit(principal(sys.argv[1] if len(sys.argv) > 1 else "."))

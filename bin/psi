@@ -34,6 +34,7 @@ while read -r url; do
       -d category=PERFORMANCE -d category=ACCESSIBILITY -d category=BEST_PRACTICES -d category=SEO "$API")
     journal "$code $nom $strategie"
     if [ "$code" = 403 ] && grep -qi "IP_ADDRESS_BLOCKED\|IP address" "$fichier"; then
+      mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"
       journal "Clé bloquée par la restriction d'adresse IP. Adresses actuelles à autoriser dans Google Cloud :"
       journal "  IPv4 : $(curl -4 -s --max-time 10 https://api.ipify.org || echo indisponible)"
       journal "  IPv6 : $(curl -6 -s --max-time 10 https://api6.ipify.org || echo indisponible) (autoriser le préfixe /56)"
