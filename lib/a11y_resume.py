@@ -60,11 +60,18 @@ def fusionner(dossier, *lots, pages=None):
     resultats = r.setdefault("results", {})
     redirigees = set(r.get("redirigees") or [])
     for lot in lots or [d / "pa11y-relance.json"]:
-        du_lot = json.loads(Path(lot).read_text(encoding="utf-8")).get("results") or {}
+        donnees = json.loads(Path(lot).read_text(encoding="utf-8"))
+        du_lot = donnees.get("results") or {}
         resultats.update(du_lot)
         redirigees -= set(du_lot)
-        if pages:
-            redirigees |= {p for p in lire_liste(pages) if p not in du_lot}
+        demandees = lire_liste(pages) if pages else []
+        # pa11y-ci compte toutes les pages demandées (total) : sinon le lot est incomplet, rien n'est présumé
+        if du_lot and demandees and donnees.get("total") == len(demandees):
+            for p in demandees:
+                if p not in du_lot:
+                    redirigees.add(p)
+                    if p in resultats and all("code" not in i for i in resultats[p]):
+                        del resultats[p]   # ancienne erreur d'exécution de cette page, testée depuis
     r["redirigees"] = sorted(redirigees)
     r.update(total=len(resultats), passes=sum(1 for v in resultats.values() if not v),
              errors=sum(len(v) for v in resultats.values()))

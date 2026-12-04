@@ -17,6 +17,8 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
                                      (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
   python3 -m kit ralentir DOSSIER RAISON → passe l'audit (et le site, pour les prochains audits) à
                                      l'allure suivante après un refus du site ; affiche la nouvelle allure
+  python3 -m kit retenir DOSSIER ALLURE RAISON → allure choisie explicitement (bin/tout --allure), pour
+                                     cet audit et les prochains audits du site
 """
 import csv
 import glob
@@ -174,8 +176,11 @@ def plus_lente(*noms):
 
 
 def memoire_allure(dossier):
-    """Allure retenue pour le site : <résultats>/<domaine>/allure.txt, à côté des dossiers datés."""
-    return Path(dossier).resolve().parent / "allure.txt"
+    """Allure retenue pour le site : <résultats>/<domaine>/allure.txt, à côté des dossiers datés ;
+    None si le dossier d'audit n'est pas un dossier daté (--dossier imposé ailleurs, par exemple
+    /tmp/essai : son dossier parent est commun à d'autres sites)."""
+    d = Path(dossier).resolve()
+    return d.parent / "allure.txt" if re.fullmatch(r"\d{4}-\d\d-\d\d", d.name) else None
 
 
 def allure(dossier):
@@ -183,7 +188,8 @@ def allure(dossier):
     pour le site après un blocage lors d'un audit précédent, sinon « normale » ; puis au moins celle
     atteinte pendant cet audit après un refus (<dossier>/.allure)."""
     impose = os.environ.get("KIT_ALLURE", "")
-    base = impose if impose in ALLURES else _lire_allure(memoire_allure(dossier)) or "normale"
+    memoire = memoire_allure(dossier)
+    base = impose if impose in ALLURES else (memoire and _lire_allure(memoire)) or "normale"
     return plus_lente(base, _lire_allure(Path(dossier) / ".allure"))
 
 
@@ -195,9 +201,22 @@ def ralentir(dossier, raison):
     ligne = f"{suivante}\t{datetime.now():%Y-%m-%dT%H:%M}\t{' '.join(raison.split())[:200]}\n"
     Path(dossier, ".allure").write_text(ligne, encoding="utf-8")
     memoire = memoire_allure(dossier)
-    if plus_lente(_lire_allure(memoire), suivante) == suivante and _lire_allure(memoire) != suivante:
+    if memoire and plus_lente(_lire_allure(memoire), suivante) == suivante and _lire_allure(memoire) != suivante:
         memoire.write_text(ligne, encoding="utf-8")
     return suivante
+
+
+def retenir(dossier, nom, raison):
+    """Allure choisie explicitement (bin/tout --allure) : elle vaut pour cet audit dès son début, même
+    si une exécution précédente du même jour avait ralenti (<dossier>/.allure effacé), et devient
+    l'allure retenue pour les prochains audits du site."""
+    if nom not in ALLURES:
+        raise ValueError(f"allure inconnue : {nom}")
+    Path(dossier, ".allure").unlink(missing_ok=True)
+    memoire = memoire_allure(dossier)
+    if memoire and _lire_allure(memoire) != nom:
+        memoire.write_text(f"{nom}\t{datetime.now():%Y-%m-%dT%H:%M}\t{' '.join(raison.split())[:200]}\n", encoding="utf-8")
+    return nom
 
 
 def lire_csv(chemin):
@@ -385,12 +404,15 @@ def _principal(argv):
         print(nom)
         plafond = os.environ.get("KIT_PAUSES_MAX", "")   # tests : pauses écourtées
         for cle, valeur in ALLURES[nom].items():
-            if plafond and cle.startswith("pause_"):
+            if plafond and "pause" in cle:
                 valeur = min(valeur, float(plafond))
             print(f"KIT_ALLURE_{cle.upper()}={valeur:g}" if isinstance(valeur, float) else f"KIT_ALLURE_{cle.upper()}={valeur}")
         return 0
     if len(argv) == 4 and argv[1] == "ralentir":
         print(ralentir(argv[2], argv[3]))
+        return 0
+    if len(argv) == 5 and argv[1] == "retenir":
+        print(retenir(argv[2], argv[3], argv[4]))
         return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}
     if len(argv) != 3 or argv[1] not in commandes:

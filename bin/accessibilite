@@ -30,11 +30,13 @@ mkdir -p "$SORTIE/lots"
 # tester LISTE : pa11y-ci sur les pages de LISTE, lot par lot ; chaque lot est versé dans pa11y.json.
 # Code 1 si un lot a échoué ou si le site refuse l'accès (lots suivants sautés).
 tester() {
-  local taille="${KIT_ALLURE_PA11Y_LOT:-0}" lot n code retour=0
-  [ "$taille" -gt 0 ] 2> /dev/null || taille=100000
-  rm -f "$SORTIE"/lots/a-tester.*
-  split -l "$taille" -d -a 4 "$1" "$SORTIE/lots/a-tester."
-  for lot in "$SORTIE"/lots/a-tester.*; do
+  local taille lot="$SORTIE/lots/a-tester" reste="$SORTIE/lots/reste" n code retour=0
+  pages_restantes "$1" > "$reste"
+  while [ -s "$reste" ]; do
+    # taille relue à chaque lot : l'allure a pu ralentir entre deux lots
+    taille="${KIT_ALLURE_PA11Y_LOT:-0}"; [ "$taille" -gt 0 ] 2> /dev/null || taille=100000
+    head -n "$taille" "$reste" > "$lot"
+    tail -n +"$((taille + 1))" "$reste" > "$reste.tmp"; mv -f "$reste.tmp" "$reste"
     pause_page
     attendre_acces || { retour=1; break; }
     n="$(find "$SORTIE/lots" -name '*.json' | wc -l)"
@@ -42,10 +44,13 @@ tester() {
     pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/lots/$n.json" 2>> "$SORTIE/journal.txt"
     code=$?
     # pa11y ne voit pas le code de réponse : un site qui s'est mis à refuser l'accès pendant le lot
-    # a pu être testé sur sa page de refus ; le lot est alors écarté, ses pages restent à tester
+    # a pu être testé sur sa page de refus ; le lot est alors écarté, ses pages restent à tester. Le
+    # refus est traité comme avant une mesure (allure ralentie, attente, refus.tsv).
     if ! "$PYTHON" -m kit acces "$SITE_URL" > /dev/null; then
       journal "le site refuse l'accès après un lot de $(wc -l < "$lot") page(s) : résultats écartés, pages à reprendre"
-      rm -f "$SORTIE/lots/$n.json"; retour=1; continue
+      rm -f "$SORTIE/lots/$n.json"; retour=1
+      attendre_acces || break
+      continue
     fi
     # pa11y-ci renvoie 2 quand il trouve des problèmes : ce n'est pas une panne
     if [ "$code" -le 2 ] && [ -s "$SORTIE/lots/$n.json" ]; then
@@ -56,7 +61,7 @@ tester() {
       rm -f "$SORTIE/lots/$n.json"; retour=1
     fi
   done
-  rm -f "$SORTIE"/lots/a-tester.*
+  rm -f "$lot" "$reste"
   return "$retour"
 }
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/pa11y.json" ]; then

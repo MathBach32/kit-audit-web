@@ -8,6 +8,8 @@ remède, commande de reprise et demande prête à coller dans une nouvelle sessi
                                              tout est complet) ; affiche un résumé
   python3 -m diagnostic reprenables DOSSIER → outils à reprendre dont la cause probable est passagère
                                              (blocage, délai…), un par ligne : reprise automatique de bin/tout
+  python3 -m diagnostic blocage DOSSIER    → outils dont la cause probable est un blocage par l'hébergeur,
+                                             un par ligne : bin/tout ralentit avant de les reprendre
 
 S'appuie sur le bilan (lib/bilan.py) : un outil « incomplet » ou « en échec » reçoit les causes du
 catalogue CAUSES dont les motifs apparaissent dans ses journaux, classées par nombre d'indices.
@@ -15,6 +17,7 @@ Le diagnostic est un document de travail : il ne figure pas dans la synthèse re
 """
 import json
 import re
+import shlex
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -29,24 +32,36 @@ I = re.I
 # (sinon il faut d'abord corriger quelque chose) ; poids : priorité à indices égaux.
 CAUSES = [
     {"id": "blocage", "libelle": "Blocage par le pare-feu de l'hébergeur (trop de requêtes du poste d'audit)",
-     "motifs": [r"\b429\b", r"\b503\b", r"Ralentissez", r"Too Many Requests", r"trop de requêtes", r"service indisponible",
+     # 429 et 503 seulement comme codes de réponse (pas une durée ni un chemin qui contiendrait ces chiffres)
+     "motifs": [r"(code|status|statut|HTTP|\[)\W{0,3}(429|503)\b", r"\b(429|503) (Too Many|Service Unavailable|Unknown Status)",
+                r"status_count/(429|503)", r"Ralentissez", r"Too Many Requests", r"trop de requêtes", r"service indisponible",
                 r"interstiti", r"ERR_CONNECTION_(RESET|REFUSED|CLOSED)", r"Connection reset by peer", r"handshake",
                 r"ERR_SSL_PROTOCOL", r"unexpected eof", r"Remote end closed connection", r"refuse l'accès",
                 r"refusée? par le serveur", r"blocage probable"],
-     "exclure": r"ECONNREFUSED (127\.|::1)", "passagere": True, "poids": 3,   # port de débogage du navigateur local
+     # port de débogage du navigateur local ; page isolée en erreur alors que le site répond (cause page_erreur)
+     "exclure": r"ECONNREFUSED (127\.|::1)|erreur propre à la page", "passagere": True, "poids": 3,
      "explication": "L'hébergeur limite les robots trop rapides : il répond 429 ou 503, remplace la page par un écran "
                     "interstitiel ou refuse la connexion pendant quelques minutes. Les pages concernées n'ont pas été mesurées.",
      "remede": "Reprendre plus tard les seules parties manquantes : l'audit est déjà passé à une allure plus lente, "
                "retenue pour ce site. Si le blocage persiste à l'allure lente, demander à l'hébergeur d'autoriser "
                "l'adresse IP du poste d'audit, ou lancer l'audit depuis une autre connexion."},
+    {"id": "page_erreur", "libelle": "Pages en erreur alors que le reste du site répond",
+     "motifs": [r"erreur propre à la page"], "passagere": True, "poids": 3,
+     "explication": "Certaines pages répondent par une erreur (503, page trop lente, écran interstitiel) alors que "
+                    "l'accueil répond normalement : maintenance d'une page, page très lente, ou protection propre à "
+                    "certaines adresses. Elles ont été sautées pour ne pas mesurer une page d'erreur.",
+     "remede": "Ouvrir ces pages dans un navigateur : si elles sont en erreur, c'est un constat à remonter au client ; "
+               "sinon reprendre plus tard les seules parties manquantes."},
+    # code 127 (commande introuvable) : Node seulement pour les outils qui en dépendent
     {"id": "node", "libelle": "Node.js introuvable (audit lancé hors d'un terminal ?)",
      "motifs": [r"env: .?node", r"node: (not found|introuvable)", r"Node [\d.]+ ou plus récent introuvable", r"nvm install"],
-     "codes": [127], "passagere": False, "poids": 4,
+     "codes": [127], "outils_codes": ["accessibilite", "lighthouse", "unlighthouse"], "passagere": False, "poids": 4,
      "explication": "Les outils fondés sur Node (pa11y-ci, Lighthouse, Unlighthouse) n'ont pas trouvé Node.",
      "remede": "Lancer ./installer.sh --verifier dans le dossier du kit ; installer Node avec nvm si besoin."},
     {"id": "outil_absent", "libelle": "Outil ou dépendance du kit absent",
      "motifs": [r"introuvable\. Lancer \./installer\.sh", r"command not found", r"ModuleNotFoundError", r"Cannot find module",
                 r"environnement Python absent"],
+     "codes": [127], "outils_codes": ["entetes", "seo", "inventaire", "liens", "psi", "captures", "synthese"],
      "passagere": False, "poids": 4,
      "explication": "Une dépendance du kit manque ou a été déplacée (mise à jour incomplète, environnement Python absent).",
      "remede": "Lancer ./installer.sh, puis tests/verifier.sh pour contrôler le kit."},
@@ -147,29 +162,49 @@ def lire(chemin, dernieres=LIGNES_MAX):
 
 
 def section_journal(d, outil):
-    """Lignes du journal principal consacrées à l'outil (entre « === outil » et la section suivante)."""
-    lignes, dedans = [], False
+    """Lignes du journal principal consacrées à la dernière exécution de l'outil (entre le dernier
+    « === outil » et la section suivante) : une exécution précédente a pu échouer pour une autre cause."""
+    sections, dedans = [], False
     for l in lire(d / "journal.txt", dernieres=None):
         m = re.match(r"^\[\d\d:\d\d:\d\d\] === (\S+)$", l)
         if m:
             dedans = m.group(1) == outil
+            if dedans:
+                sections.append([])
             continue
         if dedans:
-            lignes.append(l)
-    return lignes
+            sections[-1].append(l)
+    return sections[-1] if sections else []
+
+
+def depuis_reprise(lignes):
+    """Lignes du journal d'un outil après le dernier repère « === reprise » (lib/commun.sh, preparer_sortie)."""
+    reperes = [i for i, l in enumerate(lignes) if l.startswith("=== reprise ")]
+    return lignes[reperes[-1] + 1:] if reperes else lignes
 
 
 def sources(d, outil):
-    """(nom de la source, lignes) où chercher les indices d'un outil."""
+    """(nom de la source, lignes) où chercher les indices de la dernière exécution d'un outil."""
     o = d / outil
+    try:
+        debut = (o / ".debut").read_text(encoding="utf-8").strip()   # écrit par preparer_sortie
+    except OSError:
+        debut = ""
     yield "journal.txt", section_journal(d, outil)
-    for f in sorted(o.glob("*.log")) + sorted(o.glob("journal.txt")) + sorted(o.glob("complements/*/journal.txt")):
-        yield str(f.relative_to(d)), lire(f)
+    for f in sorted(o.glob("*.log")) + sorted(o.glob("journal.txt")) + sorted(o.glob("complements/*/journal.txt"))[-1:]:
+        yield str(f.relative_to(d)), depuis_reprise(lire(f))
     for f in sorted(o.glob("*.erreur.txt"))[:20]:
         yield str(f.relative_to(d)), lire(f, 40)
     if outil == "seo":
         yield "seo/scrapy.log", [l for l in lire(o / "scrapy.log", 4000) if re.search(r"ERROR|WARNING|status_count/(429|503)|Retrying", l)]
-    refus = [l for l in lire(d / "refus.tsv", None) if l.split("\t")[1:2] == [outil]]
+    refus = []
+    for l in lire(d / "refus.tsv", None):
+        champs = l.split("\t")
+        if champs[1:2] != [outil] or champs[0] < debut:
+            continue
+        if len(champs) >= 5 and champs[3] == "page" and "429" not in champs[2]:   # le reste du site répondait
+            l = f"erreur propre à la page ({champs[2]}) : {champs[4]}"
+        refus.append(l)
     yield "refus.tsv", refus
 
 
@@ -187,6 +222,8 @@ def causes_probables(d, outil, code, manquants=()):
             repetee = forme in vues
             vues.add(forme)
             for c in CAUSES:
+                if outil == "psi" and c["id"] == "blocage":
+                    continue   # PageSpeed Insights interroge Google, pas le site : un 429 y est un quota
                 if any(re.search(m, texte, I) for m in c["motifs"]) and not (c.get("exclure") and re.search(c["exclure"], texte, I)):
                     t = trouvees.setdefault(c["id"], {"cause": c, "indices": 0, "extraits": []})
                     # refus consigné ou code de la page manquante : indice fort ; message répété : faible
@@ -195,7 +232,7 @@ def causes_probables(d, outil, code, manquants=()):
                     if len(t["extraits"]) < EXTRAITS and extrait not in t["extraits"]:
                         t["extraits"].append(extrait)
     for c in CAUSES:
-        if code in c.get("codes", []):
+        if code in c.get("codes", []) and outil in c.get("outils_codes", [outil]):
             t = trouvees.setdefault(c["id"], {"cause": c, "indices": 0, "extraits": []})
             t["indices"] += 10
             t["extraits"].insert(0, f"manifeste.json : {outil} a fini avec le code {code}")
@@ -226,7 +263,7 @@ def diagnostic(dossier):
                        "nb_manquants": len(e["manquants"]), "causes": causes,
                        "reprise_utile": causes[0]["passagere"]})
     site = site_de(d)
-    reprise = f"bin/tout {site or 'ADRESSE'} --reprendre --dossier {d}"
+    reprise = f"bin/tout {shlex.quote(site) if site else 'ADRESSE'} --reprendre --dossier {shlex.quote(str(d))}"
     return {"site": site, "dossier": str(d), "date": datetime.now().strftime("%Y-%m-%dT%H:%M"), "outils": outils,
             "commande_reprise": reprise, "demande_claude": demande_claude(site, d, outils, reprise)}
 
@@ -291,6 +328,9 @@ if __name__ == "__main__":
         sys.exit(ecrire(sys.argv[2]))
     if len(sys.argv) == 3 and sys.argv[1] == "reprenables":
         print("\n".join(o["outil"] for o in diagnostic(sys.argv[2])["outils"] if o["reprise_utile"]))
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "blocage":
+        print("\n".join(o["outil"] for o in diagnostic(sys.argv[2])["outils"] if o["causes"][0]["id"] == "blocage"))
         sys.exit(0)
     print(__doc__, file=sys.stderr)
     sys.exit(2)

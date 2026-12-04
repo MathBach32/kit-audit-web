@@ -30,52 +30,63 @@ exiger lychee
 preparer_sortie liens
 pages="$(pages_a_auditer)"
 LENT="1s"; [ "$ALLURE" = lente ] && LENT="2s"   # débit de la nouvelle tentative
-# verifier [options…] : relevé des liens ; les cookies de défi des protections anti-robots sont conservés
+# verifier SIMULTANEES INTERVALLE : relevé des liens, au débit donné par hôte ; les cookies de défi des
+# protections anti-robots sont conservés (lychee refuse une option répétée : le débit n'est donné qu'ici)
 verifier() {
   lychee --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --files-from "$pages" \
-    --host-concurrency "${KIT_ALLURE_LIENS_SIMULTANEES:-2}" --host-request-interval "${KIT_ALLURE_LIENS_INTERVALLE:-250ms}" \
-    --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v "$@" < /dev/null 2>> "$SORTIE/journal.txt"
+    --host-concurrency "$1" --host-request-interval "$2" \
+    --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v < /dev/null 2>> "$SORTIE/journal.txt"
 }
-# page_par_page LISTE : vérifie chaque page de LISTE séparément (par-page/N.json) ; les pages refusées
-# vont dans pages_non_verifiees.txt. Puis réunit tous les relevés page par page dans lychee.json.
+# page_par_page LISTE : vérifie chaque page de LISTE séparément (par-page/N.json, numéros à la suite des
+# relevés existants) ; les pages refusées vont dans pages_non_verifiees.txt, remplacé seulement à la fin
+# (une interruption laisse la liste précédente, plus large). Puis réunit tous les relevés page par page
+# dans lychee.json. Le cache de lychee évite de revérifier un lien d'une page à l'autre ; il est vidé au
+# départ, et les refus 429 et 503 n'y entrent pas, pour qu'un blocage passé soit retesté.
 page_par_page() {
   local page n
   mkdir -p "$SORTIE/par-page"
-  n="$(find "$SORTIE/par-page" -name '*.json' | wc -l)"
-  rm -f "$SORTIE/pages_non_verifiees.txt"
+  n="$(find "$SORTIE/par-page" -name '*.json' -printf '%f\n' | sed -n 's/^\([0-9]\{1,\}\)\.json$/\1/p' | sort -n | tail -n 1)"
+  n="${n:-0}"
+  rm -f "$SORTIE/.lycheecache"
+  : > "$SORTIE/pages_non_verifiees.tmp"
   while read -r page; do
     n=$((n + 1))
     echo "=== page $n : $page" >> "$SORTIE/journal.txt"
     (cd "$SORTIE" && lychee --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --cache \
+      --cache-exclude-status "429, 503" \
       --cookie-jar "$SORTIE/cookies.json" --host-concurrency 1 --host-request-interval "$LENT" \
       --format json --output "$SORTIE/par-page/$n.json" -v "$page" < /dev/null 2>> "$SORTIE/journal.txt")
-    [ -s "$SORTIE/par-page/$n.json" ] || echo "$page" >> "$SORTIE/pages_non_verifiees.txt"
+    [ -s "$SORTIE/par-page/$n.json" ] || echo "$page" >> "$SORTIE/pages_non_verifiees.tmp"
   done < <(pages_restantes "$1")
+  mv -f "$SORTIE/pages_non_verifiees.tmp" "$SORTIE/pages_non_verifiees.txt"
+  [ -s "$SORTIE/pages_non_verifiees.txt" ] || rm -f "$SORTIE/pages_non_verifiees.txt"
   "$PYTHON" -m liens_resume fusionner "$SORTIE"
   code=$?
   [ -s "$SORTIE/pages_non_verifiees.txt" ] && journal "$(wc -l < "$SORTIE/pages_non_verifiees.txt") page(s) refusée(s) par le serveur, non vérifiée(s) : liens/pages_non_verifiees.txt, à reprendre (bin/tout --reprendre)"
 }
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/lychee.json" ]; then
   code=0
-  # pages refusées la dernière fois, et pages apparues depuis dans l'exploration SEO
-  cat "$SORTIE/pages_non_verifiees.txt" "$SORTIE/pages-nouvelles.txt" 2> /dev/null | sort -u > "$SORTIE/pages-a-verifier.txt"
+  # pages refusées la dernière fois ou dont des liens internes ont été refusés (429, 503), et pages
+  # apparues depuis dans l'exploration SEO
+  { "$PYTHON" -m liens_resume a-reverifier "$SORTIE" "$SITE_URL"; cat "$SORTIE/pages-nouvelles.txt" 2> /dev/null; } \
+    | sort -u > "$SORTIE/pages-a-verifier.txt"
   if [ -s "$SORTIE/pages-a-verifier.txt" ]; then
     journal "$(wc -l < "$SORTIE/pages-a-verifier.txt") page(s) à vérifier"
     # relevé complet de la première passe gardé comme premier relevé « page par page »
     [ -d "$SORTIE/par-page" ] || { mkdir -p "$SORTIE/par-page"; cp "$SORTIE/lychee.json" "$SORTIE/par-page/0.json"; }
-    rm -f "$SORTIE/pages_non_verifiees.txt"
-    attendre_acces || cp "$SORTIE/pages-a-verifier.txt" "$SORTIE/pages_non_verifiees.txt"
-    [ -s "$SORTIE/pages_non_verifiees.txt" ] || page_par_page "$SORTIE/pages-a-verifier.txt"
+    # tant qu'elles ne sont pas vérifiées, toutes ces pages restent « non vérifiées » (interruption comprise)
+    cp "$SORTIE/pages-a-verifier.txt" "$SORTIE/pages_non_verifiees.txt"
+    attendre_acces && page_par_page "$SORTIE/pages-a-verifier.txt"
   fi
 else
-  rm -rf -- "$SORTIE/par-page" "$SORTIE/pages_non_verifiees.txt" "$SORTIE/lychee.json"
-  verifier
+  rm -rf -- "$SORTIE/par-page" "$SORTIE/pages_non_verifiees.txt" "$SORTIE/lychee.json" "$SORTIE/.lycheecache"
+  verifier "${KIT_ALLURE_LIENS_SIMULTANEES:-2}" "${KIT_ALLURE_LIENS_INTERVALLE:-250ms}"
   code=$?
   if [ "$code" -eq 1 ]; then
     journal "lychee interrompu (voir journal.txt) : nouvel essai dans 60 s, une requête toutes les $LENT par hôte"
     sleep 60
     echo "=== nouvel essai, plus lent" >> "$SORTIE/journal.txt"
-    verifier --host-concurrency 1 --host-request-interval "$LENT"
+    verifier 1 "$LENT"
     code=$?
   fi
   if [ "$code" -eq 1 ]; then

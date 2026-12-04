@@ -9,6 +9,8 @@
 #      la page manquante ;
 #   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète » ; l'audit ralentit et
 #      retient son allure pour le site ; le diagnostic désigne le blocage ;
+#   2b. une page seule en erreur (503) alors que le site répond est sautée sans ralentir l'audit, et le
+#      diagnostic l'attribue à la page, pas au pare-feu ;
 #   3. un site entièrement bloqué fait échouer les outils sans mesurer de page d'erreur ;
 #   4. bin/tout --reprendre, une fois le blocage levé, ne refait que ce qui manque (pages nouvellement
 #      trouvées par l'exploration comprises) et rend un audit complet, sans diagnostic ;
@@ -50,7 +52,7 @@ grep -q "reprise automatique de ce qui manque (captures)" "$T/a.log" && ok "repr
 
 # 2. Page bloquée durablement : sautée, incomplète, diagnostic « blocage », allure ralentie et retenue
 echo "/contact.html" > "$T/refus.txt"
-"$RACINE/bin/tout" "$URL" --seulement seo,lighthouse,captures --allure normale --sans-reprise --dossier "$T/b/2026-01-01" > "$T/b1.log" 2>&1
+"$RACINE/bin/tout" "$URL" --seulement seo,lighthouse,captures --allure normale --max 50 --sans-reprise --dossier "$T/b/2026-01-01" > "$T/b1.log" 2>&1
 c=$?
 [ "$c" -eq 1 ] && ok "page bloquée : bin/tout finit en code 1" || ko "page bloquée : code $c au lieu de 1"
 for outil in seo lighthouse captures; do
@@ -67,6 +69,17 @@ grep -qx "lente\|prudente" <(cut -f1 "$T/b/allure.txt" 2> /dev/null) && ok "allu
   || ko "allure du site non retenue ($T/b/allure.txt)"
 grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" 2> /dev/null && ok "synthèse : relevés incomplets signalés" \
   || ko "synthèse : relevés incomplets non signalés"
+
+# 2b. Page seule en maintenance (503) alors que l'accueil répond : sautée, sans ralentir le site
+echo "/contact.html - 503" > "$T/refus.txt"
+"$RACINE/bin/tout" "$URL" --seulement lighthouse --allure normale --sans-reprise --dossier "$T/c/2026-01-01" > "$T/c.log" 2>&1
+e="$(etat "$T/c/2026-01-01" lighthouse)"
+[ "$e" = "incomplet 2" ] && ok "page en erreur : lighthouse $e" || ko "page en erreur : lighthouse « $e » (attendu incomplet 2)"
+[ "$(cut -f1 "$T/c/allure.txt" 2> /dev/null)" = normale ] && [ ! -e "$T/c/2026-01-01/.allure" ] \
+  && ok "page en erreur : allure du site inchangée (normale)" || ko "page en erreur : allure ralentie ($(cut -f1 "$T/c/allure.txt" 2> /dev/null))"
+grep -q "Pages en erreur alors que le reste du site répond" "$T/c/2026-01-01/diagnostic.md" 2> /dev/null \
+  && ! grep -q "| lighthouse | .*Blocage par le pare-feu" "$T/c/2026-01-01/diagnostic.md" \
+  && ok "page en erreur : diagnostic propre à la page, pas un blocage" || ko "page en erreur : cause mal désignée ($T/c/2026-01-01/diagnostic.md)"
 
 # 3. Site entièrement bloqué : accessibilité et Unlighthouse en échec, sans mesure d'une page de refus
 echo "*" > "$T/refus.txt"
@@ -92,6 +105,8 @@ n="$(sed -n '/=== lighthouse/,/=== captures/p' "$T/b3.log" | grep -c '\] OK  ')"
 grep -q "contact.html" "$T/b/2026-01-01/accessibilite/pages.txt" && ok "reprise : page retrouvée par l'exploration ajoutée à l'accessibilité" \
   || ko "reprise : contact.html absente des pages de l'accessibilité"
 [ ! -e "$T/b/2026-01-01/diagnostic.md" ] && ok "reprise : diagnostic retiré, l'audit est complet" || ko "reprise : diagnostic.md encore présent"
+m="$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["options"]["max"])' "$T/b/2026-01-01/manifeste.json" 2> /dev/null)"
+[ "$m" = 50 ] && ok "reprise : --max de l'audit d'origine gardé (50)" || ko "reprise : --max perdu (« $m » au lieu de 50)"
 grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" && ko "synthèse : relevés incomplets encore signalés après la reprise" \
   || ok "synthèse : plus de relevés incomplets après la reprise"
 

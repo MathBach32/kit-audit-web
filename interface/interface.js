@@ -281,7 +281,8 @@ function messageFin(t) {
   }
   return {
     termine: t.genre === "reprise" ? "Reprise terminée : l'audit est complet." : "Audit terminé.", arrete: "Audit arrêté.",
-    termine_echecs: `${t.genre === "reprise" ? "Reprise terminée" : "Audit terminé"} ; incomplet ou en échec : ${manques.join(", ")}. Causes probables dans l'onglet Audits passés.`,
+    termine_echecs: `${t.genre === "reprise" ? "Reprise terminée" : "Audit terminé"} ; ${manques.length
+      ? `incomplet ou en échec : ${manques.join(", ")}` : "des relevés restent incomplets"}. Causes probables dans l'onglet Audits passés.`,
     echec: t.code === 0 ? "Échec : synthèse non produite (voir le journal)." : `Échec de l'audit (code ${t.code}) : voir le journal.`,
   }[t.statut] || "Audit terminé.";
 }

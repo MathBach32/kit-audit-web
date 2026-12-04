@@ -38,16 +38,19 @@ capturer() {
 while read -r url; do
   nom="$(slug "$url")"
   [ -s "$SORTIE/${nom}_ordinateur.png" ] && [ -s "$SORTIE/${nom}_mobile.png" ] && { journal "OK  $nom (déjà faite)"; continue; }
+  refusee=""
   for essai in 1 2; do
     pause_page
-    attendre_acces "$url" || break
+    attendre_acces "$url" || { refusee=1; break; }
     ok=1
     [ -s "$SORTIE/${nom}_ordinateur.png" ] || capturer "$url" "$SORTIE/${nom}_ordinateur.png" 1366 900 || ok=0
     [ -s "$SORTIE/${nom}_mobile.png" ] || capturer "$url" "$SORTIE/${nom}_mobile.png" 390 844 --user-agent="$MOBILE_UA" || ok=0
     [ "$ok" = 1 ] && break
   done
   for format in ordinateur mobile; do
-    [ -s "$SORTIE/${nom}_$format.png" ] && journal "OK  $nom $format" || journal "ERR $nom $format : aucune capture (voir navigateur.log)"
+    if [ -s "$SORTIE/${nom}_$format.png" ]; then journal "OK  $nom $format"
+    elif [ -n "$refusee" ]; then journal "ERR $nom $format : page refusée par le serveur, à reprendre"
+    else journal "ERR $nom $format : aucune capture (voir navigateur.log)"; fi
   done
 done < "$(pages_types 6)"
 # Un navigateur qui ne produit rien (CHROME_PATH accepté avec KIT_NAVIGATEUR_LIBRE=1, par exemple) est une panne

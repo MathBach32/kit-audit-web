@@ -113,6 +113,9 @@ preparer_sortie() {
     [ -d "$SORTIE" ] && rm -rf -- "${SORTIE:?}"
   fi
   mkdir -p "$SORTIE"
+  # début de cette exécution : le diagnostic ne lit que les refus et journaux postérieurs
+  date +%FT%T > "$SORTIE/.debut"
+  [ -n "$REPRISE" ] && [ -f "$SORTIE/journal.txt" ] && echo "=== reprise $(cat "$SORTIE/.debut")" >> "$SORTIE/journal.txt"
   [ -s "$DOSSIER_AUDIT/site.txt" ] || echo "$SITE_URL" > "$DOSSIER_AUDIT/site.txt"
   if [ -z "$REPRISE" ] && [ -f "$DOSSIER_AUDIT/refus.tsv" ]; then   # refus consignés par une exécution précédente de l'outil
     awk -F'\t' -v o="$outil" '$2 != o' "$DOSSIER_AUDIT/refus.tsv" > "$DOSSIER_AUDIT/refus.tsv.tmp"
@@ -155,8 +158,10 @@ urls_sitemap() {
 # --pages, pages HTML trouvées par bin/seo (liens et sitemap, l'accueil d'abord), la liste
 # urls_html_advertools.txt des dossiers produits par une version antérieure du kit, le sitemap,
 # sinon l'accueil. --max N limite le nombre de pages (les moins profondes d'abord). En reprise, la
-# liste de l'exécution précédente de l'outil est gardée et complétée des pages apparues depuis dans la
-# source (exploration SEO reprise), qui sont aussi notées dans $SORTIE/pages-nouvelles.txt.
+# liste de l'exécution précédente de l'outil est gardée ; elle n'est complétée que des pages que
+# l'exploration SEO, reprise dans la même exécution de bin/tout, vient de trouver
+# ($DOSSIER_AUDIT/.pages-apparues), dans la limite de --max ; elles sont notées dans
+# $SORTIE/pages-nouvelles.txt. Le reste de la source (pages écartées par --max) n'est jamais ajouté.
 pages_a_auditer() {
   local f source=""
   for f in "${OPTS[--pages]:-}" "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt" "$(urls_sitemap)"; do
@@ -164,11 +169,11 @@ pages_a_auditer() {
   done
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
     : > "$SORTIE/pages-nouvelles.txt"
-    if [ -n "$source" ]; then
+    if [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       local place=$(( ${OPTS[--max]:-100000} - $(wc -l < "$SORTIE/pages.txt") ))
-      [ "$place" -gt 0 ] && grep -v '^\s*\(#\|$\)' "$source" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
+      [ "$place" -gt 0 ] && grep -v '^\s*\(#\|$\)' "$DOSSIER_AUDIT/.pages-apparues" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
       cat "$SORTIE/pages-nouvelles.txt" >> "$SORTIE/pages.txt"
-      [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) apparue(s) depuis la première exécution, ajoutée(s)"
+      [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) trouvée(s) par l'exploration reprise, ajoutée(s)"
     fi
     echo "$SORTIE/pages.txt"
     return 0
@@ -207,17 +212,36 @@ slug() { "$PYTHON" -m kit slug "$1"; }
 # d'erreur, et les mesures sont fausses ou absentes. On attend donc que le blocage cesse (pauses de
 # KIT_PAUSES_ACCES, allongées si le serveur demande davantage par Retry-After), et l'audit passe à
 # l'allure suivante, retenue aussi pour les prochains audits du site (kit ralentir). Chaque refus est
-# consigné dans <dossier>/refus.tsv (date, outil, raison, « levé » ou « persistant », adresse), lu par
-# la synthèse et le diagnostic. Code 1 si le refus persiste : l'appelant saute alors la mesure, qui
-# restera « à reprendre » (bin/tout --reprendre) ; la commande ne réattend plus ensuite.
+# consigné dans <dossier>/refus.tsv (date, outil, raison, « levé », « persistant » ou « page »,
+# adresse), lu par la synthèse et le diagnostic. Code 1 si le refus persiste : l'appelant saute alors
+# la mesure, qui restera « à reprendre » (bin/tout --reprendre) ; la commande ne réattend plus ensuite.
+# Si seule la page URL refuse alors que l'accueil répond, l'erreur est propre à la page (maintenance,
+# page trop lente, limitation par adresse) : une seule pause, sans ralentir l'audit sauf pour un 429
+# (le serveur demande de ralentir), puis la page est sautée (« page ») sans renoncer aux suivantes.
 attendre_acces() {
-  local cible="${1:-$SITE_URL}" sortie raison attente pause
+  local cible="${1:-$SITE_URL}" sortie raison attente pause pauses page_seule=""
   if [ -n "${_ACCES_PERDU:-}" ]; then "$PYTHON" -m kit acces "$cible" > /dev/null && return 0; return 1; fi
   sortie="$("$PYTHON" -m kit acces "$cible")" && return 0
   raison="${sortie%%$'\n'*}"; attente="$(sed -n 's/^attendre //p' <<< "$sortie")"
-  journal "allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "$raison") (retenue pour les prochains audits du site)"
-  charger_allure
-  for pause in ${KIT_PAUSES_ACCES:-60 120 240 480}; do
+  [ "$cible" != "$SITE_URL" ] && "$PYTHON" -m kit acces "$SITE_URL" > /dev/null && page_seule=1
+  if [ -z "$page_seule" ] || [[ "$raison" == *429* ]]; then
+    journal "allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "$raison") (retenue pour les prochains audits du site)"
+    charger_allure
+  fi
+  pauses="${KIT_PAUSES_ACCES:-60 120 240 480}"
+  if [ -n "$page_seule" ]; then
+    pauses="${pauses%% *}"
+    journal "la page $cible répond « $raison » alors que l'accueil répond normalement : erreur propre à la page, nouvel essai dans $pauses s"
+    sleep "$pauses"
+    if "$PYTHON" -m kit acces "$cible" > /dev/null; then
+      printf '%s\t%s\t%s\tlevé\t%s\n' "$(date +%FT%T)" "$(basename "$SORTIE")" "$raison" "$cible" >> "$DOSSIER_AUDIT/refus.tsv"
+      return 0
+    fi
+    printf '%s\t%s\t%s\tpage\t%s\n' "$(date +%FT%T)" "$(basename "$SORTIE")" "$raison" "$cible" >> "$DOSSIER_AUDIT/refus.tsv"
+    journal "attention : la page $cible refuse toujours ($raison) : page sautée, à reprendre plus tard (bin/tout --reprendre)"
+    return 1
+  fi
+  for pause in $pauses; do
     [ -n "$attente" ] && [ "$attente" -gt "$pause" ] && pause="$attente"
     journal "le site refuse l'accès ($raison${1:+, $cible}) : blocage probable par l'hébergeur, nouvel essai dans $pause s"
     sleep "$pause"

@@ -15,14 +15,17 @@
 #   --max           nombre maximal de pages pour seo (environ), inventaire, liens, accessibilite et unlighthouse
 #   --voisins       domaines proches à tester dans bin/entetes
 #   --allure        débit des requêtes vers le site (défaut : celle retenue pour le site après un blocage,
-#                   sinon normale) ; l'audit ralentit encore de lui-même si le site refuse l'accès
+#                   sinon normale) ; l'audit ralentit encore de lui-même si le site refuse l'accès. Une
+#                   allure choisie devient celle retenue pour les prochains audits du site.
 #   --reprendre     reprend un audit existant (le plus récent du site, ou --dossier) : ne relance que les
-#                   outils incomplets ou en échec, et ceux-ci ne refont que ce qui leur manque
+#                   outils incomplets ou en échec, et ceux-ci ne refont que ce qui leur manque ; --max et
+#                   --voisins de l'audit d'origine (manifeste.json) valent sauf s'ils sont redonnés
 #   --sans-reprise  pas de reprise automatique en fin d'audit
 #
 # Reprise automatique : en fin d'audit, les outils incomplets ou en échec pour une cause passagère
 # (blocage par l'hébergeur, délai dépassé…) sont repris une fois, après une pause (KIT_PAUSE_REPRISE,
-# 60 s par défaut) et à une allure au moins aussi lente. Ce qui manque encore est décrit dans
+# 60 s par défaut) et à une allure au moins aussi lente (l'allure suivante si un outil a été bloqué
+# par l'hébergeur). Ce qui manque encore est décrit dans
 # diagnostic.md (causes probables, commande de reprise, demande pour une session Claude Code).
 #
 # bin/tout --liste-outils : une ligne par commande, dans l'ordre (nom, libellé et description
@@ -30,7 +33,7 @@
 #
 # Sortie : tous les sous-dossiers des outils, journal.txt, manifeste.json, bilan.json,
 # diagnostic.md (s'il manque quelque chose) et synthese/synthese.pdf.
-# Code de retour : 0 si tout est complet, 1 si un outil est incomplet ou en échec.
+# Code de retour : 0 si les outils lancés sont complets, 1 si l'un d'eux est incomplet ou en échec.
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--sans --seulement --max --voisins --allure"
 DRAPEAUX="--reprendre --sans-reprise"
@@ -80,6 +83,23 @@ fi
 definir_dossier
 verrouiller_dossier                           # avant de toucher à .etats.tsv et au journal
 export KIT_AUDIT_DOSSIER="$DOSSIER_AUDIT"     # même dossier pour toutes les commandes, même après minuit
+rm -f "$DOSSIER_AUDIT/.pages-apparues"        # pages trouvées par une exploration reprise (voir reprendre)
+if [ -n "${OPTS[--allure]:-}" ]; then          # allure choisie : vaut dès le début, et pour les prochains audits
+  "$PYTHON" -m kit retenir "$DOSSIER_AUDIT" "${OPTS[--allure]}" "choisie pour l'audit (--allure)" > /dev/null
+elif [ -z "$REPRENDRE" ]; then                 # nouvel audit : allure retenue pour le site, pas celle d'un essai du jour
+  rm -f "$DOSSIER_AUDIT/.allure"
+fi
+# Reprise : --max et --voisins de l'audit d'origine, sauf s'ils sont redonnés (sinon une reprise
+# auditerait les pages que --max avait écartées)
+if [ -n "$REPRENDRE" ]; then
+  for opt in --max --voisins; do
+    [ -n "${OPTS[$opt]:-}" ] || OPTS[$opt]="$("$PYTHON" -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("options", {}).get(sys.argv[2]) or "")
+except (OSError, ValueError):
+    print("")' "$DOSSIER_AUDIT/manifeste.json" "${opt#--}")"
+  done
+fi
 SANS=",${OPTS[--sans]:-},"; SEULEMENT="${OPTS[--seulement]:+,${OPTS[--seulement]},}"
 JOURNAL="$DOSSIER_AUDIT/journal.txt"
 ETATS="$DOSSIER_AUDIT/.etats.tsv"; : > "$ETATS"
@@ -136,8 +156,9 @@ choisis() {
 }
 
 # reprendre CMD… : relance les commandes en mode reprise, dans l'ordre de l'audit. Si l'exploration SEO
-# reprise trouve des pages jusque-là refusées, les outils déjà lancés qui parcourent tout le site
-# (inventaire, liens, accessibilite, unlighthouse) les traitent aussi.
+# reprise trouve des pages jusque-là refusées (notées dans .pages-apparues, lu par pages_a_auditer), les
+# outils déjà lancés qui parcourent tout le site (inventaire, liens, accessibilite, unlighthouse) les
+# traitent aussi.
 DEPENDANTS=" inventaire liens accessibilite unlighthouse "
 reprendre() {
   local plan=" $* " cmd dep avant="" ajouts
@@ -145,7 +166,8 @@ reprendre() {
     [[ "$plan" == *" $cmd "* ]] || continue
     [ "$cmd" = seo ] && avant="$(sort "$DOSSIER_AUDIT/urls_html.txt" 2> /dev/null)"
     pause_outil; options "$cmd" reprise; lancer "$cmd" "${OPTIONS_CMD[@]}"
-    if [ "$cmd" = seo ] && [ -n "$(comm -13 <(echo "$avant") <(sort "$DOSSIER_AUDIT/urls_html.txt" 2> /dev/null))" ]; then
+    [ "$cmd" = seo ] && comm -13 <(echo "$avant") <(sort "$DOSSIER_AUDIT/urls_html.txt" 2> /dev/null) > "$DOSSIER_AUDIT/.pages-apparues"
+    if [ "$cmd" = seo ] && [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       ajouts=""
       for dep in $(choisis $DEPENDANTS); do
         [ -d "$DOSSIER_AUDIT/$dep" ] && [[ "$plan" != *" $dep "* ]] && { plan+="$dep "; ajouts+=" $dep"; }
@@ -157,7 +179,8 @@ reprendre() {
 
 # Manifeste : outils lancés, codes de retour, durées et versions ; puis bilan (état de chaque outil)
 ecrire_manifeste() {
-  ORDRE_OUTILS="${ORDRE[*]}" "$PYTHON" - "$DOSSIER_AUDIT" "$SITE_URL" 9>&- <<'PY'
+  ORDRE_OUTILS="${ORDRE[*]}" OPTION_MAX="${OPTS[--max]:-}" OPTION_VOISINS="${OPTS[--voisins]:-}" \
+    "$PYTHON" - "$DOSSIER_AUDIT" "$SITE_URL" 9>&- <<'PY'
 import json, os, subprocess, sys
 from pathlib import Path
 from kit import version_navigateur
@@ -199,9 +222,12 @@ outils = sorted(gardes + outils, key=lambda o: ordre.index(o["outil"]) if o["out
 for k, v in ancien.get("versions", {}).items():
     if k not in versions and outil_de.get(k) in {o["outil"] for o in gardes}:
         versions[k] = v
-manifeste = {"site": sys.argv[2], "dossier": str(d), "outils": outils, "versions": versions}
+# options reprises par bin/tout --reprendre ; une relance partielle qui ne les redonne pas garde celles d'avant
+options = {k: os.environ.get(f"OPTION_{k.upper()}", "") or (ancien.get("options") or {}).get(k, "") for k in ("max", "voisins")}
+manifeste = {"site": sys.argv[2], "dossier": str(d), "outils": outils, "versions": versions, "options": options}
+# allure atteinte : celle du dossier (un outil a pu ralentir après la dernière lecture de bin/tout)
 allure = (d / ".allure").read_text(encoding="utf-8").split("\t")[0] if (d / ".allure").is_file() else ""
-manifeste["allure"] = os.environ.get("ALLURE", "") or allure
+manifeste["allure"] = allure or os.environ.get("ALLURE", "")
 (d / "manifeste.json").write_text(json.dumps(manifeste, ensure_ascii=False, indent=1), encoding="utf-8")
 PY
   "$PYTHON" -m bilan ecrire "$DOSSIER_AUDIT" 2>&1 | while IFS= read -r l; do dire "$l"; done
@@ -222,6 +248,10 @@ ecrire_manifeste
 if [ -z "${OPTS[--sans-reprise]:-}" ] && [ -z "$REPRENDRE" ]; then
   mapfile -t A_REPRENDRE < <(choisis $(cut -f1 "$ETATS" | sort -u | grep -Fxf - <("$PYTHON" -m diagnostic reprenables "$DOSSIER_AUDIT")))
   if [ "${#A_REPRENDRE[@]}" -gt 0 ]; then
+    # outil bloqué par l'hébergeur (exploration, inventaire, liens… qui n'attendent pas d'eux-mêmes) :
+    # la reprise se fait à l'allure suivante
+    bloques="$("$PYTHON" -m diagnostic blocage "$DOSSIER_AUDIT" | paste -sd ' ')"
+    [ -n "$bloques" ] && dire "blocage par l'hébergeur ($bloques) : allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "blocage constaté ($bloques)")"
     charger_allure > /dev/null 2>&1
     dire "reprise automatique de ce qui manque (${A_REPRENDRE[*]}) dans ${KIT_PAUSE_REPRISE:-60} s, allure $ALLURE"
     sleep "${KIT_PAUSE_REPRISE:-60}"
@@ -234,16 +264,24 @@ fi
 lancer synthese
 SYNTHESE=$DERNIER_CODE
 "$PYTHON" -m diagnostic ecrire "$DOSSIER_AUDIT" 2>&1 | while IFS= read -r l; do dire "$l"; done
-incomplets="$("$PYTHON" -m bilan a-reprendre "$DOSSIER_AUDIT" | paste -sd ' ')"
-rm -f "$ETATS"
+# outils incomplets : ceux de cette exécution décident du code de retour ; les autres (exécution
+# précédente, non relancés ici) sont seulement rappelés
+lances=" $(cut -f1 "$ETATS" | sort -u | paste -sd ' ') "
+incomplets="" anterieurs=""
+for outil in $("$PYTHON" -m bilan a-reprendre "$DOSSIER_AUDIT"); do
+  if [[ "$lances" == *" $outil "* ]]; then incomplets+="${incomplets:+ }$outil"; else anterieurs+="${anterieurs:+ }$outil"; fi
+done
+rm -f "$ETATS" "$DOSSIER_AUDIT/.pages-apparues"
 if [ "$SYNTHESE" -eq 0 ]; then
   dire "terminé : $DOSSIER_AUDIT/synthese/synthese.pdf"
 else
   dire "terminé sans nouvelle synthèse (échec de bin/synthese) : résultats dans $DOSSIER_AUDIT"
 fi
+reprise="bin/tout $(printf '%q' "$SITE_URL") --reprendre --dossier $(printf '%q' "$DOSSIER_AUDIT")"
+[ -n "$anterieurs" ] && dire "restent incomplets depuis une exécution précédente, non relancés ici : $anterieurs (reprise : $reprise)"
 if [ -n "$incomplets" ]; then
   dire "audit incomplet ($incomplets) : causes probables dans diagnostic.md ; pour reprendre seulement ce qui manque :"
-  dire "  bin/tout $SITE_URL --reprendre --dossier $DOSSIER_AUDIT"
+  dire "  $reprise"
   exit 1
 fi
 [ "$SYNTHESE" -eq 0 ] || exit 1

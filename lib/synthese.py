@@ -534,21 +534,21 @@ class Synthese:
     # --- Assemblage ------------------------------------------------------------------------------
     def fiabilite(self):
         """Avertissements sur la fiabilité des relevés : outils incomplets ou en échec (bilan,
-        lib/bilan.py) et refus du serveur pendant l'audit (refus.tsv, écrit par attendre_acces de
-        lib/commun.sh). Un blocage levé ensuite par une reprise n'est plus signalé comme persistant."""
+        lib/bilan.py), et refus du serveur qui en sont la cause (refus.tsv, écrit par attendre_acces
+        de lib/commun.sh). Rien quand tous les relevés sont complets : un blocage levé ensuite, par
+        une attente ou une reprise, n'a pas d'effet sur les résultats."""
         from bilan import bilan
         etats = bilan(self.d)["outils"]
         incomplets = {o: e for o, e in etats.items() if e["etat"] != "reussi"}
+        if not incomplets:
+            return []
         alertes = [f"{OUTILS.get(o, o)} : {e['resume']}" for o, e in incomplets.items()]
         refus = [l.split("\t") for l in self.lire_texte("refus.tsv").splitlines() if l.count("\t") >= 3]
-        persistants = sorted({r[1] for r in refus if r[3] == "persistant" and r[1] in incomplets})
+        persistants = [r for r in refus if r[3] in ("persistant", "page") and r[1] in incomplets]
         if persistants:
-            alertes.insert(0, f"le serveur a refusé l'accès pendant l'audit ({refus[-1][2]}), sans lever ce blocage à temps : "
-                              f"les mesures de {', '.join(persistants)} sont incomplètes et sont à reprendre plus tard")
-        elif refus:
-            alertes.insert(0, f"le serveur a bloqué temporairement le poste d'audit à {len(refus)} reprise(s) ({refus[0][2]}) ; "
-                              "les mesures ont repris une fois le blocage levé" + (", à une allure plus lente" if any(
-                                  r[3] == "persistant" for r in refus) else ""))
+            outils = sorted({r[1] for r in persistants})
+            alertes.insert(0, f"le serveur a refusé l'accès pendant l'audit ({persistants[-1][2]}), sans lever ce refus à "
+                              f"temps : les mesures de {', '.join(outils)} sont incomplètes et sont à reprendre plus tard")
         return alertes
 
     def lire_texte(self, nom):

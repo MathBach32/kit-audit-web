@@ -48,7 +48,9 @@ def par_page(d, dossier, formats, extension):
 
     def faite(u, f):
         chemin = d / dossier / f"{slug(u)}_{f}.{extension}"
-        return chemin.is_file() and (extension != "json" or not invalide(chemin))   # rapport d'erreur : à refaire
+        if not chemin.is_file() or chemin.stat().st_size == 0:
+            return False
+        return extension != "json" or not invalide(chemin)   # rapport d'erreur : à refaire
     manquants = [f"{u} ({f})" for u, f in attendues if not faite(u, f)]
     return manquants, len(attendues), len(manquants) < len(attendues)
 
@@ -71,19 +73,26 @@ def examiner(d, outil):
         return ([f"{u} ({code_page(i.get('statut'))})" for u, i in pages.items() if str(i.get("statut")) in REFUS],
                 len(pages) or None, bool(pages))
     if outil == "liens":
+        from liens_resume import a_reverifier
         pages = liste(o / "pages.txt")
-        return liste(o / "pages_non_verifiees.txt"), len(pages) or None, (o / "lychee.json").is_file()
+        site = (d / "site.txt").read_text(encoding="utf-8").strip() if (d / "site.txt").is_file() else ""
+        return ([f"{p} ({raison})" for p, raison in a_reverifier(o, site).items()], len(pages) or None,
+                bool(lire_json(o / "lychee.json")))
     if outil == "accessibilite":
         from a11y_resume import manquantes
         r = lire_json(o / "pa11y.json") or {}
-        return manquantes(o) if (o / "pages.txt").is_file() else [], len(liste(o / "pages.txt")) or None, bool(r.get("results"))
+        testees = [p for p, res in (r.get("results") or {}).items() if not any("code" not in i for i in res)]
+        return (manquantes(o) if (o / "pages.txt").is_file() else [], len(liste(o / "pages.txt")) or None,
+                bool(testees or r.get("redirigees")))
     if outil in ("lighthouse", "psi"):
         return par_page(d, outil, ["mobile", "desktop"], "json")
     if outil == "captures":
         return par_page(d, outil, ["ordinateur", "mobile"], "png")
     if outil == "unlighthouse":
+        from unlighthouse_resume import mesuree
         r = lire_json(o / "resume.json") or {}
-        return liste(o / "non_mesurees.txt"), r.get("pages_demandees") or r.get("pages"), (o / "rapport/ci-result.json").is_file()
+        routes = (lire_json(o / "rapport/ci-result.json") or {}).get("routes") or []
+        return liste(o / "non_mesurees.txt"), r.get("pages_demandees") or r.get("pages"), any(mesuree(p) for p in routes)
     return [], None, o.is_dir()
 
 

@@ -12,7 +12,9 @@ serveur de fichiers ne sait pas produire (redirections, délai, en-tête X-Robot
 Pour les tests de blocage et de débit (tests/reprise.sh) :
   KIT_TEMOIN_REFUS=FICHIER    chemins (un par ligne, « * » pour tous) auxquels répondre 429 « Ralentissez »,
                               comme un hébergeur qui bloque le poste ; « chemin N » : seulement les N
-                              premières requêtes (blocage qui se lève) ; fichier relu à chaque requête
+                              premières requêtes (blocage qui se lève) ; « chemin N CODE » ou
+                              « chemin - CODE » : répondre CODE (503 : page en maintenance) au lieu de 429 ;
+                              fichier relu à chaque requête
   KIT_TEMOIN_JOURNAL=FICHIER  une ligne par requête : heure (s), méthode, chemin, code
 """
 import os
@@ -38,19 +40,21 @@ VUES = {}   # chemin → requêtes refusées jusqu'ici (blocage limité à N req
 
 
 def refuse(chemin):
+    """Code du refus à opposer à la requête (KIT_TEMOIN_REFUS), ou 0."""
     try:
         with open(os.environ["KIT_TEMOIN_REFUS"], encoding="utf-8") as f:
             regles = [l.split() for l in f if l.strip()]
     except (KeyError, OSError):
-        return False
+        return 0
     for regle in regles:
         if regle[0] in ("*", chemin):
-            if len(regle) == 1:
-                return True
+            code = int(regle[2]) if len(regle) > 2 else 429
+            if len(regle) == 1 or regle[1] == "-":
+                return code
             with VERROU:
                 VUES[regle[0]] = VUES.get(regle[0], 0) + 1
-                return VUES[regle[0]] <= int(regle[1])
-    return False
+                return code if VUES[regle[0]] <= int(regle[1]) else 0
+    return 0
 
 
 class Gestionnaire(SimpleHTTPRequestHandler):
@@ -72,9 +76,13 @@ class Gestionnaire(SimpleHTTPRequestHandler):
     def repondre(self, corps):
         chemin = self.path.split("?", 1)[0].split("#", 1)[0]
         time.sleep(DELAIS.get(chemin, 0))
-        if refuse(chemin):
+        code = refuse(chemin)
+        if code == 429:
             self.envoyer(429, "text/html; charset=utf-8", "<!doctype html><title>HTTP 429</title><h1>Ralentissez</h1>".encode(),
                          corps, {"Retry-After": "1"})
+            return
+        if code:
+            self.envoyer(code, "text/html; charset=utf-8", f"<!doctype html><title>HTTP {code}</title><h1>Maintenance</h1>".encode(), corps)
             return
         if chemin in REDIRECTIONS:
             self.send_response(301)

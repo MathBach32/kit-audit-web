@@ -162,41 +162,52 @@ interstitiel, redirections sans fin). Trois mécanismes évitent qu'un audit res
 | Pause entre deux outils | — | 30 s | 2 min |
 
 L'allure se choisit avec `--allure` (ou dans l'interface) ; sans choix, c'est celle retenue pour le
-site, sinon la normale. Avant chaque page mesurée par le navigateur, le kit vérifie qu'elle répond
-normalement (`attendre_acces`, `lib/commun.sh`). Au premier refus, l'audit passe à l'allure
-suivante, et la retient pour les prochains audits du site dans `resultats/<domaine>/allure.txt`
-(allure, date, raison). Il attend ensuite que le blocage cesse (1, 2, 4 puis 8 minutes,
-`KIT_PAUSES_ACCES`, ou davantage si le serveur le demande par `Retry-After`). Si le refus persiste,
-la page est sautée, jamais mesurée telle quelle : elle reste « à reprendre ». Pour revenir à
-l'allure normale sur un site, passer `--allure normale` (l'audit ralentira encore de lui-même au
-premier refus), ou supprimer son `allure.txt`. À l'allure lente, un audit complet dure nettement
-plus longtemps : compter plusieurs heures pour un site d'une centaine de pages.
+site, sinon la normale. Une allure choisie devient celle retenue pour le site : `--allure normale`
+y ramène un site ralenti (l'audit ralentira encore de lui-même au premier refus). Avant chaque page
+mesurée par le navigateur, le kit vérifie qu'elle répond normalement (`attendre_acces`,
+`lib/commun.sh`). Si le site entier refuse (l'accueil aussi), l'audit passe à l'allure suivante, la
+retient pour les prochains audits du site dans `resultats/<domaine>/allure.txt` (allure, date,
+raison), puis attend que le blocage cesse (1, 2, 4 puis 8 minutes, `KIT_PAUSES_ACCES`, ou davantage
+si le serveur le demande par `Retry-After`). Si une page seule est en erreur alors que l'accueil
+répond (maintenance, page trop lente), le kit ne ralentit pas (sauf pour un 429, qui demande de
+ralentir) et n'attend qu'une fois. L'exploration SEO ralentit de même si des pages lui ont été
+refusées en 429. Dans tous les cas, une page refusée est sautée, jamais mesurée telle quelle : elle
+reste « à reprendre ». À l'allure lente, un audit complet dure nettement plus longtemps : compter
+plusieurs heures pour un site d'une centaine de pages.
 
 **Bilan et reprise.** En fin d'audit, `lib/bilan.py` juge chaque outil sur ses résultats et non sur
 son seul code de retour : *réussi*, *incomplet* (des pages ou des mesures manquent, listées) ou
-*en échec* (`bilan.json`, et `etat` de chaque outil dans `manifeste.json`). Les outils restés
-incomplets pour une cause passagère sont repris une fois, après une pause (`KIT_PAUSE_REPRISE`,
-60 s) ; `--sans-reprise` l'évite. Plus tard, `bin/tout URL --reprendre` (ou le bouton
-« Reprendre ce qui manque » de l'interface) reprend le dernier audit du site, ou celui de
-`--dossier` : seuls les outils incomplets ou en échec sont relancés, et ceux qui le savent
-(liens, accessibilité, Lighthouse, PageSpeed Insights, Unlighthouse, captures) ne refont que ce qui
-leur manque. Si l'exploration SEO reprise trouve des pages jusque-là refusées, les outils qui
-parcourent tout le site les traitent aussi. Les pages ajoutées par une reprise d'Unlighthouse
-figurent dans ses résumés et dans la synthèse, pas dans son rapport consultable.
+*en échec* (`bilan.json`, et `etat` de chaque outil dans `manifeste.json`). Pour les liens, une page
+dont au moins trois liens internes distincts ont reçu un 429 ou un 503 compte comme non vérifiée :
+c'est le signe d'un blocage par le pare-feu, pas de liens cassés (une ressource isolée qui refuse
+toujours les robots reste seulement « à vérifier »). Les outils restés incomplets pour une cause
+passagère sont repris une fois, après une pause (`KIT_PAUSE_REPRISE`, 60 s), à l'allure suivante si
+l'un d'eux a été bloqué par l'hébergeur ; `--sans-reprise` l'évite. Plus tard, `bin/tout URL
+--reprendre` (ou le bouton « Reprendre ce qui manque » de l'interface) reprend le dernier audit du
+site, ou celui de `--dossier`, avec le `--max` et les `--voisins` de l'audit d'origine : seuls les
+outils incomplets ou en échec sont relancés, et ceux qui le savent (liens, accessibilité,
+Lighthouse, PageSpeed Insights, Unlighthouse, captures) ne refont que ce qui leur manque ; l'exploration
+SEO et l'inventaire, eux, sont refaits en entier. Si l'exploration SEO reprise trouve des pages
+jusque-là refusées, les outils qui parcourent tout le site les traitent aussi, dans la limite de
+`--max`. Les pages ajoutées par une reprise d'Unlighthouse figurent dans ses résumés et dans la
+synthèse, pas dans son rapport consultable. `bin/tout` finit en code 1 si l'un des outils qu'il a
+lancés reste incomplet ; ceux d'une exécution précédente, non relancés, sont seulement rappelés.
 
-**Diagnostic.** S'il manque encore quelque chose, `lib/diagnostic.py` rapproche les journaux de
-l'audit d'un catalogue de causes connues (blocage par l'hébergeur, Node introuvable, dépendance
-absente, clé PageSpeed Insights limitée en adresse IP ou à court de quota, navigateur en panne,
-réseau modifié, DNS, délai dépassé, certificat, disque, mémoire, robots.txt, interruption) et écrit
+**Diagnostic.** S'il manque encore quelque chose, `lib/diagnostic.py` rapproche les journaux de la
+dernière exécution de chaque outil d'un catalogue de causes connues (blocage par l'hébergeur, pages
+en erreur alors que le site répond, Node introuvable, dépendance absente, clé PageSpeed Insights
+limitée en adresse IP ou à court de quota, navigateur en panne, réseau modifié, DNS, délai dépassé,
+certificat, disque, mémoire, robots.txt, interruption) et écrit
 `diagnostic.md` : causes classées par indices, extraits des journaux, que faire, commande de
 reprise, et une demande prête à coller dans une nouvelle session Claude Code pour enquêter et
 corriger. L'interface l'affiche sur la carte de l'audit (« Causes probables et que faire », bouton
 « Copier la demande pour Claude Code »). Ce document de travail ne figure pas dans la synthèse
 remise au client, qui signale seulement les relevés incomplets.
 
-`tests/reprise.sh` le vérifie avec le site témoin, qui répond 429 sur commande : blocage qui se
-lève (reprise automatique), page bloquée (sautée, diagnostic, allure retenue), site entièrement
-bloqué, puis reprise qui ne refait que ce qui manque, et débit de l'allure prudente.
+`tests/reprise.sh` le vérifie avec le site témoin, qui répond 429 ou 503 sur commande : blocage qui
+se lève (reprise automatique), page bloquée (sautée, diagnostic, allure retenue), page seule en
+maintenance (sans ralentir), site entièrement bloqué, puis reprise qui ne refait que ce qui manque
+(avec le `--max` d'origine), et débit de l'allure prudente.
 
 ## Exploration et contrôles SEO
 

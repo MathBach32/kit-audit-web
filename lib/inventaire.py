@@ -236,7 +236,7 @@ def principal(url, fichier_pages, dossier):
         return u, statut, int(h.get("content-length") or 0), h.get("content-type", "")
 
     medias = []
-    with cf.ThreadPoolExecutor(SIMULTANEES * 2) as ex:
+    with cf.ThreadPoolExecutor(SIMULTANEES if PAUSE else SIMULTANEES * 2) as ex:   # allure prudente ou lente : pas plus
         for u, statut, octets, type_ in ex.map(poli(taille), sorted(images)):
             medias.append({"url": u, "statut": statut, "octets": octets, "type": type_, "premiere_page": images[u]})
     ecrire_csv(d / "medias.csv", medias, ["url", "statut", "octets", "type", "premiere_page"])

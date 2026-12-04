@@ -26,7 +26,8 @@ while read -r url; do
   nom="$(slug "$url")"
   for strategie in mobile desktop; do
     fichier="$SORTIE/${nom}_${strategie}.json"
-    [ -s "$fichier" ] && continue   # déjà mesurée (reprise)
+    # déjà mesurée (reprise) ; un rapport d'erreur de Google (runtimeError) est refait
+    [ -s "$fichier" ] && "$PYTHON" -m resume_lighthouse valide "$fichier" > /dev/null 2>&1 && continue
     rm -f "$SORTIE/${nom}_${strategie}.erreur.txt"
     code=$(curl -sS -G -o "$fichier" -w '%{http_code}' --max-time 180 \
       -H @<(printf 'X-Goog-Api-Key: %s\n' "$PSI_API_KEY") \
@@ -40,7 +41,14 @@ while read -r url; do
       journal "  IPv6 : $(curl -6 -s --max-time 10 https://api6.ipify.org || echo indisponible) (autoriser le préfixe /56)"
       exit 1
     fi
-    [ "$code" = 200 ] || { erreurs=$((erreurs + 1)); mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"; }
+    raison=""
+    [ "$code" = 200 ] || raison="code $code"
+    [ -n "$raison" ] || raison="$("$PYTHON" -m resume_lighthouse valide "$fichier" 2>&1)" || true
+    if [ -n "$raison" ]; then   # réponse d'erreur, ou mesure sans résultat (page que Google n'a pas pu charger)
+      erreurs=$((erreurs + 1))
+      mv "$fichier" "$SORTIE/${nom}_${strategie}.erreur.txt"
+      journal "ERR $nom $strategie : $raison"
+    fi
   done
 done < "$(pages_types 6)"
 "$PYTHON" -m resume_lighthouse "$SORTIE"

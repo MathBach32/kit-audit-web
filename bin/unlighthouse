@@ -83,7 +83,13 @@ if [ -n "$REPRISE" ] && [ -s "$SORTIE/rapport/ci-result.json" ]; then
   if [ -s "$SORTIE/pages-a-mesurer.txt" ]; then
     journal "$(wc -l < "$SORTIE/pages-a-mesurer.txt") page(s) à mesurer de nouveau"
     complement="$SORTIE/complements/$(date +%H%M%S)"
-    attendre_acces && mesurer "$complement" --urls "$(chemins "$SORTIE/pages-a-mesurer.txt")"
+    liste_chemins="$(chemins "$SORTIE/pages-a-mesurer.txt")"
+    # sans chemin du site (pages d'un autre hôte), --urls vide relancerait toute l'exploration
+    if [ -z "$liste_chemins" ]; then
+      journal "attention : aucune des pages à mesurer n'appartient au site $SITE_URL"
+    elif attendre_acces; then
+      mesurer "$complement" --urls "$liste_chemins"
+    fi
     if [ -s "$complement/rapport/ci-result.json" ]; then
       "$PYTHON" -m unlighthouse_resume fusionner "$SORTIE" "$complement/rapport/ci-result.json"
     else
@@ -94,7 +100,10 @@ if [ -n "$REPRISE" ] && [ -s "$SORTIE/rapport/ci-result.json" ]; then
 else
   rm -rf -- "${SORTIE:?}/rapport" "$SORTIE/complements"
   options=()
-  [ "$(wc -l < "$pages")" -gt 1 ] && options+=(--urls "$(chemins "$pages")")
+  if [ "$(wc -l < "$pages")" -gt 1 ]; then
+    liste_chemins="$(chemins "$pages")"
+    [ -n "$liste_chemins" ] && options+=(--urls "$liste_chemins")
+  fi
   attendre_acces || { rm -rf -- "$TEMPORAIRE"; echec "le site refuse l'accès (refus.tsv) : mesures à reprendre plus tard"; }
   mesurer "$SORTIE" "${options[@]}"
 fi
