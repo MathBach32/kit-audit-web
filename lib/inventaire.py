@@ -19,8 +19,10 @@ import concurrent.futures as cf
 import csv
 import html
 import json
+import os
 import re
 import sys
+import time
 import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
@@ -159,6 +161,27 @@ def absolue(href, page):
     return urllib.parse.urljoin(page, href).split("#")[0]
 
 
+def reglage(nom, defaut):
+    """Réglage numérique de l'allure (variable KIT_ALLURE_<nom>, posée par lib/commun.sh)."""
+    try:
+        return float(os.environ.get(f"KIT_ALLURE_{nom}", defaut))
+    except ValueError:
+        return defaut
+
+
+SIMULTANEES = max(1, int(reglage("INVENTAIRE_SIMULTANEES", 4)))
+PAUSE = reglage("INVENTAIRE_PAUSE", 0)
+
+
+def poli(fonction):
+    """fonction précédée de la pause de l'allure : débit limité vers le site audité."""
+    def appel(*args):
+        if PAUSE:
+            time.sleep(PAUSE)
+        return fonction(*args)
+    return appel
+
+
 def analyser(url):
     statut, finale, corps, _ = recuperer(url)
     p = AnalyseurPage()
@@ -185,8 +208,8 @@ def principal(url, fichier_pages, dossier):
     pages_sm, images_sm, _ = sitemap_tout(url)
     pages = lire_liste(fichier_pages)
     infos, liens, images = {}, [], {}
-    with cf.ThreadPoolExecutor(4) as ex:
-        for u, statut, finale, poids, p in ex.map(analyser, pages):
+    with cf.ThreadPoolExecutor(SIMULTANEES) as ex:
+        for u, statut, finale, poids, p in ex.map(poli(analyser), pages):
             infos[u] = {"statut": statut, "url_finale": finale, "lang": p.lang, "title": html.unescape(p.title.strip()),
                         "meta_description": p.meta.get("description"), "og_title": p.meta.get("og:title"),
                         "og_image": p.meta.get("og:image"), "og_description": p.meta.get("og:description"),
@@ -213,8 +236,8 @@ def principal(url, fichier_pages, dossier):
         return u, statut, int(h.get("content-length") or 0), h.get("content-type", "")
 
     medias = []
-    with cf.ThreadPoolExecutor(8) as ex:
-        for u, statut, octets, type_ in ex.map(taille, sorted(images)):
+    with cf.ThreadPoolExecutor(SIMULTANEES * 2) as ex:
+        for u, statut, octets, type_ in ex.map(poli(taille), sorted(images)):
             medias.append({"url": u, "statut": statut, "octets": octets, "type": type_, "premiere_page": images[u]})
     ecrire_csv(d / "medias.csv", medias, ["url", "statut", "octets", "type", "premiere_page"])
     total = sum(m["octets"] for m in medias)

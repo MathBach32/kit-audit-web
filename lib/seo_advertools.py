@@ -25,6 +25,7 @@ liste réutilisée par les autres commandes du kit.
 """
 import hashlib
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -162,6 +163,14 @@ def cible_refresh(contenu, page):
     return "" if cible == normaliser(page) else cible
 
 
+def reglage(nom, defaut):
+    """Réglage numérique de l'allure (variable KIT_ALLURE_<nom>, posée par lib/commun.sh)."""
+    try:
+        return float(os.environ.get(f"KIT_ALLURE_{nom}", defaut))
+    except ValueError:
+        return defaut
+
+
 def crawler(urls, sortie, dossier, max_pages, suivre):
     sortie.unlink(missing_ok=True)
     # advertools passe les adresses à Scrapy jointes par des virgules puis les redécoupe : encoder les virgules
@@ -169,8 +178,10 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
               include_url_regex=hotes_du_site(urls[0]),
               exclude_url_regex=exclusions() or None, xpath_selectors=XPATH, custom_settings={
                   "USER_AGENT": UA, "ROBOTSTXT_OBEY": True, "CLOSESPIDER_PAGECOUNT": max_pages,
-                  "AUTOTHROTTLE_ENABLED": True, "AUTOTHROTTLE_TARGET_CONCURRENCY": 2.0,
-                  "CONCURRENT_REQUESTS_PER_DOMAIN": 4, "DOWNLOAD_DELAY": 0.25,
+                  # débit : allure de l'audit (KIT_ALLURE_*, lib/kit.py) ; 429 et 503 réessayés plus loin
+                  "AUTOTHROTTLE_ENABLED": True, "AUTOTHROTTLE_TARGET_CONCURRENCY": reglage("SEO_CIBLE", 2.0),
+                  "CONCURRENT_REQUESTS_PER_DOMAIN": int(reglage("SEO_SIMULTANEES", 4)),
+                  "DOWNLOAD_DELAY": reglage("SEO_DELAI", 0.25), "RETRY_TIMES": 3,
                   "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
                   "LOG_FILE": str(dossier / "scrapy.log"), "LOG_LEVEL": "INFO",
               })

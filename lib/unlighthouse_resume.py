@@ -7,6 +7,9 @@
     DOSSIER/rapport/ci-result.json → resume.csv (une ligne par page) et resume.json (moyennes)
     DOSSIER/pages.txt (pages demandées) → non_mesurees.txt : pages qu'Unlighthouse a écartées
     (erreur, page refusée par le serveur ou remplacée par un écran interstitiel)
+  python3 -m unlighthouse_resume fusionner DOSSIER COMPLEMENT.json
+    ajoute à DOSSIER/rapport/ci-result.json les pages mesurées par une reprise (bin/unlighthouse
+    --reprendre) et recalcule les moyennes ; le rapport consultable n'est pas modifié
 """
 import csv
 import json
@@ -23,6 +26,24 @@ def note(c):
 
 def valeur(m, diviseur=1, chiffres=2):
     return round(m["numericValue"] / diviseur, chiffres) if m and m.get("numericValue") is not None else ""
+
+
+def fusionner(dossier, complement):
+    principal_ = Path(dossier) / "rapport/ci-result.json"
+    r = json.loads(principal_.read_text(encoding="utf-8"))
+    nouvelles = json.loads(Path(complement).read_text(encoding="utf-8")).get("routes") or []
+    chemins = {p["path"] for p in nouvelles}
+    r["routes"] = [p for p in r["routes"] if p["path"] not in chemins] + nouvelles
+    resume = r.setdefault("summary", {})
+    for cle, cat in resume.setdefault("categories", {}).items():
+        notes = [n for p in r["routes"] if (n := ((p.get("categories") or {}).get(cle) or {}).get("score")) is not None]
+        cat.update(scores=notes, averageScore=round(sum(notes) / len(notes), 2) if notes else None)
+    for cle, mesure in resume.setdefault("metrics", {}).items():
+        valeurs = [v for p in r["routes"] if (v := ((p.get("metrics") or {}).get(cle) or {}).get("numericValue")) is not None]
+        mesure.update(numericValues=valeurs, averageNumericValue=sum(valeurs) / len(valeurs) if valeurs else None)
+    principal_.write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+    print(f"{len(nouvelles)} page(s) ajoutée(s) au relevé d'Unlighthouse")
+    return 0
 
 
 def principal(dossier):
@@ -58,4 +79,6 @@ def principal(dossier):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "fusionner":
+        sys.exit(fusionner(sys.argv[2], sys.argv[3]))
     sys.exit(principal(sys.argv[1] if len(sys.argv) > 1 else "."))

@@ -6,8 +6,9 @@
 # Mesures PageSpeed Insights (Lighthouse chez Google + données terrain CrUX quand elles existent),
 # en mobile et en ordinateur, sur des pages types.
 #
-# Usage : bin/psi URL [--pages FICHIER] [--dossier DOSSIER]
-#   --pages  liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+# Usage : bin/psi URL [--pages FICHIER] [--reprendre] [--dossier DOSSIER]
+#   --pages      liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+#   --reprendre  garde les mesures déjà faites et ne demande que celles qui manquent
 #
 # La clé est lue dans ~/.config/audit-kit/secrets.env (PSI_API_KEY, droits 600), jamais dans le dépôt.
 # Elle est transmise dans l'en-tête X-Goog-Api-Key : elle n'apparaît ni dans l'URL, ni dans la
@@ -15,6 +16,7 @@
 # Sortie : psi/<page>_<mobile|desktop>.json et psi/resume.csv
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 charger_cle_psi || echec "clé absente : renseigner PSI_API_KEY dans ${KIT_AUDIT_SECRETS:-$HOME/.config/audit-kit/secrets.env} (droits 600)"
 preparer_sortie psi
@@ -24,6 +26,8 @@ while read -r url; do
   nom="$(slug "$url")"
   for strategie in mobile desktop; do
     fichier="$SORTIE/${nom}_${strategie}.json"
+    [ -s "$fichier" ] && continue   # déjà mesurée (reprise)
+    rm -f "$SORTIE/${nom}_${strategie}.erreur.txt"
     code=$(curl -sS -G -o "$fichier" -w '%{http_code}' --max-time 180 \
       -H @<(printf 'X-Goog-Api-Key: %s\n' "$PSI_API_KEY") \
       --data-urlencode "url=$url" -d "strategy=$strategie" -d locale=fr \

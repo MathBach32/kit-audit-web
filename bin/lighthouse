@@ -7,12 +7,18 @@
 # et en ordinateur, sur des pages types.
 # Complète PageSpeed Insights, ou le remplace quand l'API est indisponible.
 #
-# Usage : bin/lighthouse URL [--pages FICHIER] [--dossier DOSSIER]
-#   --pages  liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+# Usage : bin/lighthouse URL [--pages FICHIER] [--reprendre] [--dossier DOSSIER]
+#   --pages      liste d'URL à mesurer (défaut : accueil + 5 pages tirées du sitemap)
+#   --reprendre  garde les mesures déjà faites et ne fait que celles qui manquent
+#
+# Avant chaque page, le site doit y répondre normalement (attendre_acces, lib/commun.sh) ; une page
+# refusée est sautée, et une mesure faite sur une page d'erreur (429, 503…) est écartée : elles restent
+# à reprendre. Les pages sont espacées selon l'allure de l'audit (lib/kit.py, ALLURES).
 #
 # Sortie : lighthouse/<page>_<mobile|desktop>.json, .html et lighthouse/resume.csv
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 exiger lighthouse
 exiger_node
@@ -22,18 +28,25 @@ erreurs=0
 while read -r url; do
   nom="$(slug "$url")"
   for strategie in mobile desktop; do
-    attendre_acces   # hébergeur qui bloque un temps le poste : Lighthouse mesurerait une page d'erreur
+    [ -s "$SORTIE/${nom}_${strategie}.json" ] && continue   # déjà mesurée (reprise)
+    pause_page
+    # hébergeur qui bloque un temps le poste : Lighthouse mesurerait une page d'erreur
+    attendre_acces "$url" || { erreurs=$((erreurs + 1)); journal "ERR $nom $strategie : page refusée par le serveur"; continue; }
     options=(); [ "$strategie" = desktop ] && options=(--preset=desktop)
     if lighthouse "$url" "${options[@]}" --locale=fr --quiet \
         --chrome-flags="--headless=new --no-sandbox" \
         --only-categories=performance,accessibility,best-practices,seo \
-        --output=json --output=html --output-path="$SORTIE/${nom}_${strategie}" < /dev/null 2>> "$SORTIE/journal.txt"; then
+        --output=json --output=html --output-path="$SORTIE/${nom}_${strategie}" < /dev/null 2>> "$SORTIE/journal.txt" \
+        && raison="$("$PYTHON" -m resume_lighthouse valide "$SORTIE/${nom}_${strategie}.report.json")"; then
       mv "$SORTIE/${nom}_${strategie}.report.json" "$SORTIE/${nom}_${strategie}.json"
       mv "$SORTIE/${nom}_${strategie}.report.html" "$SORTIE/${nom}_${strategie}.html"
       journal "OK  $nom $strategie"
     else
-      erreurs=$((erreurs + 1)); journal "ERR $nom $strategie"
+      rm -f "$SORTIE/${nom}_${strategie}".report.*
+      erreurs=$((erreurs + 1)); journal "ERR $nom $strategie${raison:+ : $raison}"
+      echo "ERR $url $strategie${raison:+ : $raison}" >> "$SORTIE/journal.txt"
     fi
+    raison=""
   done
 done < "$(pages_types 6)"
 "$PYTHON" -m resume_lighthouse "$SORTIE"

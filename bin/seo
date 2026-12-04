@@ -21,5 +21,14 @@ OPTIONS="--max"
 lire_arguments "$@"
 [ -x "$KIT_RACINE/.venv/bin/python" ] || echec "environnement Python absent : lancer ./installer.sh"
 preparer_sortie seo
-rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"   # jamais de liste périmée
+# Liste des pages de l'exploration précédente mise de côté : remise en place si celle-ci échoue sans
+# rien trouver (site bloqué…), pour que les outils suivants aient encore des pages à mesurer.
+[ -s "$DOSSIER_AUDIT/urls_html.txt" ] && mv -f "$DOSSIER_AUDIT/urls_html.txt" "$SORTIE/urls_html.precedent.txt"
+rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"
 "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
+code=$?
+if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
+  if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
+  else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi
+fi
+exit "$code"

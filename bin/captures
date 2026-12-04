@@ -6,17 +6,20 @@
 # Captures d'écran des pages types, en ordinateur (1366 px) et en mobile (390 px), via le navigateur
 # sans interface (Google Chrome ou Chromium, voir lib/commun.sh).
 #
-# Usage : bin/captures URL [--pages FICHIER] [--dossier DOSSIER]
-#   --pages  liste d'URL à capturer (défaut : accueil + 5 pages tirées du sitemap)
+# Usage : bin/captures URL [--pages FICHIER] [--reprendre] [--dossier DOSSIER]
+#   --pages      liste d'URL à capturer (défaut : accueil + 5 pages tirées du sitemap)
+#   --reprendre  garde les captures déjà faites et ne fait que celles qui manquent
 #
 # Le navigateur part d'un profil vierge, propre à la commande : sans lui, il prendrait celui de
 # l'utilisateur (cookies, bandeaux déjà acceptés, verrou d'un navigateur ouvert). Avant chaque page,
-# le site doit répondre normalement (attendre_acces, lib/commun.sh) ; une capture manquée est refaite
-# une fois. Les messages du navigateur vont dans captures/navigateur.log.
+# elle doit répondre normalement (attendre_acces, lib/commun.sh), sinon elle est sautée et reste à
+# reprendre ; une capture manquée est refaite une fois. Les pages sont espacées selon l'allure de
+# l'audit. Les messages du navigateur vont dans captures/navigateur.log.
 #
 # Sortie : captures/<page>_ordinateur.png et captures/<page>_mobile.png
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 exiger_navigateur
 preparer_sortie captures
@@ -34,8 +37,10 @@ capturer() {
 }
 while read -r url; do
   nom="$(slug "$url")"
+  [ -s "$SORTIE/${nom}_ordinateur.png" ] && [ -s "$SORTIE/${nom}_mobile.png" ] && { journal "OK  $nom (déjà faite)"; continue; }
   for essai in 1 2; do
-    attendre_acces
+    pause_page
+    attendre_acces "$url" || break
     ok=1
     [ -s "$SORTIE/${nom}_ordinateur.png" ] || capturer "$url" "$SORTIE/${nom}_ordinateur.png" 1366 900 || ok=0
     [ -s "$SORTIE/${nom}_mobile.png" ] || capturer "$url" "$SORTIE/${nom}_mobile.png" 390 844 --user-agent="$MOBILE_UA" || ok=0
@@ -46,4 +51,5 @@ while read -r url; do
   done
 done < "$(pages_types 6)"
 # Un navigateur qui ne produit rien (CHROME_PATH accepté avec KIT_NAVIGATEUR_LIBRE=1, par exemple) est une panne
-compgen -G "$SORTIE/*.png" > /dev/null || echec "aucune capture produite par $CHROME_PATH (voir captures/navigateur.log)"
+compgen -G "$SORTIE/*.png" > /dev/null || { [ -n "${_ACCES_PERDU:-}" ] && echec "aucune capture : le site refuse l'accès (refus.tsv)"; echec "aucune capture produite par $CHROME_PATH (voir captures/navigateur.log)"; }
+[ -z "${_ACCES_PERDU:-}" ] || journal "attention : pages refusées par le serveur, captures à reprendre (bin/tout --reprendre)"

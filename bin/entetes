@@ -18,7 +18,9 @@ preparer_sortie entetes
 H="$SITE_DOMAINE"                  # nom d'hôte audité
 D="${H#www.}"                      # domaine sans www
 ACC="https://$H/"
-CURL=(curl -sS --max-time 30 -A "$KIT_UA")
+# requêtes espacées selon l'allure de l'audit (KIT_ALLURE_ENTETES_PAUSE, lib/kit.py)
+CURL=(curl_poli -sS --max-time 30 -A "$KIT_UA")
+curl_poli() { [ "${KIT_ALLURE_ENTETES_PAUSE:-0}" = 0 ] || sleep "$KIT_ALLURE_ENTETES_PAUSE"; curl "$@"; }
 
 # En-têtes de la page d'accueil (après redirections)
 "${CURL[@]}" -L -D - -o /dev/null "$SITE_URL" > "$SORTIE/entetes_accueil.txt" 2>&1
