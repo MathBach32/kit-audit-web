@@ -10,16 +10,17 @@
 # Usage : bin/liens URL [--pages FICHIER] [--max N] [--reprendre] [--dossier DOSSIER]
 #   --pages      pages à analyser (défaut : pages HTML trouvées par bin/seo, sinon le sitemap)
 #   --max        nombre maximal de pages
-#   --reprendre  garde le relevé déjà fait et ne vérifie, page par page, que les pages refusées
-#                (pages_non_verifiees.txt) et celles apparues depuis dans l'exploration SEO ; sans
-#                relevé, vérification complète
+#   --reprendre  garde le relevé déjà fait et ne vérifie, page par page, que les pages non vérifiées
+#                (pages_non_verifiees.txt), celles dont des liens internes ont été refusés en nombre
+#                (429, 503) et celles apparues depuis dans l'exploration SEO ; sans relevé,
+#                vérification complète
 #
 # Débit selon l'allure de l'audit (lib/kit.py, ALLURES) : 2 requêtes simultanées et 250 ms d'écart
 # par hôte à l'allure normale, 1 et 500 ms à l'allure prudente, 1 et 1 s à l'allure lente. Les refus
 # temporaires du serveur (redirection non aboutie, 429, 503 : protection contre les robots,
 # surcharge) ne sont pas comptés comme liens cassés mais « à vérifier ». Si lychee est interrompu
-# (page d'entrée refusée par le serveur), il est relancé une fois, plus lentement, puis page par
-# page : seules les pages refusées manquent alors (liens/pages_non_verifiees.txt).
+# (page d'entrée refusée par le serveur ou en erreur), il est relancé une fois, plus lentement, puis
+# page par page : seules les pages refusées manquent alors (liens/pages_non_verifiees.txt).
 #
 # Sortie : liens/lychee.json, liens_casses.csv, a_verifier.csv, resume.json
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
@@ -30,24 +31,26 @@ exiger lychee
 preparer_sortie liens
 pages="$(pages_a_auditer)"
 LENT="1s"; [ "$ALLURE" = lente ] && LENT="2s"   # débit de la nouvelle tentative
+LYCHEE="${KIT_LYCHEE:-lychee}"   # tests : KIT_LYCHEE désigne un faux lychee (panne simulée)
 # verifier SIMULTANEES INTERVALLE : relevé des liens, au débit donné par hôte ; les cookies de défi des
 # protections anti-robots sont conservés (lychee refuse une option répétée : le débit n'est donné qu'ici)
 verifier() {
-  lychee --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --files-from "$pages" \
+  "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --files-from "$pages" \
     --host-concurrency "$1" --host-request-interval "$2" \
     --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v < /dev/null 2>> "$SORTIE/journal.txt"
 }
 # page_par_page LISTE : vérifie chaque page de LISTE séparément (par-page/N.json, numéros à la suite des
-# relevés existants). Une page sans relevé est soit refusée par le serveur (429, 503, aucune réponse :
-# elle va dans pages_non_verifiees.txt, remplacé seulement à la fin, une interruption laissant la liste
-# précédente, plus large), soit en erreur pour son propre compte (404 d'une page du sitemap supprimée,
-# 500…) : lychee ne lit pas une page d'erreur, il n'y a rien à reprendre. Puis réunit tous les relevés
+# relevés existants). Une page sans relevé est relue une fois : si elle répond par une erreur (404 d'une
+# page du sitemap supprimée, 500…, hors 429 et 503), lychee ne lit pas une page d'erreur et il n'y a rien
+# à reprendre ; sinon (refus 429 ou 503, aucune réponse, ou page saine dont le relevé a échoué), elle va
+# dans pages_non_verifiees.txt, remplacé seulement à la fin (une interruption laisse la liste
+# précédente, plus large), pour être reprise. Puis réunit tous les relevés
 # page par page dans lychee.json. Le cache de lychee évite de revérifier un lien d'une page à l'autre ;
 # il est vidé au départ, et les refus 429 et 503 n'y entrent pas, pour qu'un blocage passé soit retesté.
 # En reprise, les pages revérifiées sont notées (pages_reverifiees.txt) : des refus qui persistent
 # sur leurs liens ne relancent pas une reprise sans fin (liens_resume.a_reverifier).
 page_par_page() {
-  local page n en_erreur=0
+  local page n statut en_erreur=0
   mkdir -p "$SORTIE/par-page"
   n="$(find "$SORTIE/par-page" -name '*.json' -printf '%f\n' | sed -n 's/^\([0-9]\{1,\}\)\.json$/\1/p' | sort -n | tail -n 1)"
   n="${n:-0}"
@@ -56,17 +59,22 @@ page_par_page() {
   while read -r page; do
     n=$((n + 1))
     echo "=== page $n : $page" >> "$SORTIE/journal.txt"
-    (cd "$SORTIE" && lychee --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --cache \
+    (cd "$SORTIE" && "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --cache \
       --cache-exclude-status "429, 503" \
       --cookie-jar "$SORTIE/cookies.json" --host-concurrency 1 --host-request-interval "$LENT" \
       --format json --output "$SORTIE/par-page/$n.json" -v "$page" < /dev/null 2>> "$SORTIE/journal.txt")
     if [ -s "$SORTIE/par-page/$n.json" ]; then
       [ -n "$REPRISE" ] && echo "$page" >> "$SORTIE/pages_reverifiees.txt"
-    elif "$PYTHON" -m kit acces "$page" >> "$SORTIE/journal.txt"; then
-      echo "=== page $n en erreur (404, 500…) : rien à vérifier, pas de reprise" >> "$SORTIE/journal.txt"
-      en_erreur=$((en_erreur + 1))
     else
-      echo "$page" >> "$SORTIE/pages_non_verifiees.tmp"
+      statut="$("$PYTHON" -m kit statut "$page")"
+      statut="${statut:-0}"
+      if [ "$statut" -ge 400 ] && [ "$statut" -ne 429 ] && [ "$statut" -ne 503 ]; then
+        echo "=== page $n en erreur (code $statut) : rien à vérifier, pas de reprise" >> "$SORTIE/journal.txt"
+        en_erreur=$((en_erreur + 1))
+      else
+        echo "=== page $n non vérifiée (réponse au contrôle : ${statut/#0/aucune}) : à reprendre" >> "$SORTIE/journal.txt"
+        echo "$page" >> "$SORTIE/pages_non_verifiees.tmp"
+      fi
     fi
   done < <(pages_restantes "$1")
   mv -f "$SORTIE/pages_non_verifiees.tmp" "$SORTIE/pages_non_verifiees.txt"
@@ -74,7 +82,7 @@ page_par_page() {
   "$PYTHON" -m liens_resume fusionner "$SORTIE"
   code=$?
   [ "$en_erreur" -gt 0 ] && journal "$en_erreur page(s) en erreur (404, 500…), sans liens à vérifier : voir liens/journal.txt"
-  [ -s "$SORTIE/pages_non_verifiees.txt" ] && journal "$(wc -l < "$SORTIE/pages_non_verifiees.txt") page(s) refusée(s) par le serveur, non vérifiée(s) : liens/pages_non_verifiees.txt, à reprendre (bin/tout --reprendre)"
+  [ -s "$SORTIE/pages_non_verifiees.txt" ] && journal "$(wc -l < "$SORTIE/pages_non_verifiees.txt") page(s) non vérifiée(s) (refus du serveur ou relevé interrompu) : liens/pages_non_verifiees.txt, à reprendre (bin/tout --reprendre)"
   return 0
 }
 if [ -n "$REPRISE" ] && [ -s "$SORTIE/lychee.json" ]; then

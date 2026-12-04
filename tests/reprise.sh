@@ -17,7 +17,8 @@
 #   5. l'allure prudente espace bien les requêtes de l'exploration ;
 #   6. des liens internes refusés en nombre (503 du pare-feu) laissent les liens incomplets, et la
 #      reprise revérifie les pages concernées sans relire ces refus dans le cache de lychee ; une page
-#      du sitemap supprimée (404) n'est pas prise pour une page refusée.
+#      du sitemap supprimée (404) n'est pas prise pour une page refusée, et une page saine dont le
+#      relevé a échoué reste à reprendre.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -127,11 +128,21 @@ PY
 
 # 6. Liens : trois ressources internes refusées (503), puis reprise une fois le refus levé
 printf '/logo.svg - 503\n/document.pdf - 503\n/defi.xml - 503\n' > "$T/refus.txt"
-"$RACINE/bin/tout" "$URL" --seulement liens --allure normale --sans-reprise --dossier "$T/d/2026-01-01" > "$T/d1.log" 2>&1
+# faux lychee : relevé interrompu pour contact.html vérifiée seule, page pourtant saine (panne, délai)
+cat > "$T/faux-lychee" <<FIN
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in */contact.html) echo "panne simulée" >&2; exit 1 ;; esac; done
+exec "$(command -v lychee)" "\$@"
+FIN
+chmod +x "$T/faux-lychee"
+KIT_LYCHEE="$T/faux-lychee" "$RACINE/bin/tout" "$URL" --seulement liens --allure normale --sans-reprise --dossier "$T/d/2026-01-01" > "$T/d1.log" 2>&1
 e="$(etat "$T/d/2026-01-01" liens)"
 [ "${e%% *}" = incomplet ] && ok "liens refusés : liens $e (pages à revérifier)" || ko "liens refusés : liens « $e » au lieu d'incomplet"
 grep -q "supprimee.html" "$T/d/2026-01-01/liens/pages_non_verifiees.txt" 2> /dev/null \
   && ko "liens refusés : page 404 du sitemap prise pour une page refusée" || ok "liens refusés : page 404 du sitemap non reprise"
+grep -qx "${URL}contact.html" "$T/d/2026-01-01/liens/pages_non_verifiees.txt" 2> /dev/null \
+  && ok "liens refusés : page saine au relevé interrompu gardée à reprendre" \
+  || ko "liens refusés : page saine au relevé interrompu absente de pages_non_verifiees.txt"
 : > "$T/refus.txt"
 "$RACINE/bin/tout" "$URL" --reprendre --dossier "$T/d/2026-01-01" > "$T/d2.log" 2>&1
 c=$?

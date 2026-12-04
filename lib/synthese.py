@@ -408,8 +408,8 @@ class Synthese:
                 contenu += (f'<p class="petit">{r["refus_temporaires"]} adresse(s) refusée(s) temporairement par le serveur '
                             "(protection contre les robots ou surcharge) : relancer bin/liens plus tard pour les vérifier.</p>")
         if r.get("pages_non_verifiees"):
-            contenu += (f'<p class="petit">{len(r["pages_non_verifiees"])} page(s) refusée(s) par le serveur pendant la '
-                        "vérification : leurs liens n'ont pas été vérifiés (liste dans liens/pages_non_verifiees.txt).</p>")
+            contenu += (f'<p class="petit">{len(r["pages_non_verifiees"])} page(s) non vérifiée(s) (refus du serveur ou relevé '
+                        "interrompu) : leurs liens n'ont pas été vérifiés (liste dans liens/pages_non_verifiees.txt).</p>")
         couleur = "rouge" if r["liens_casses_internes"] else "orange" if r["liens_casses"] > 2 else "vert"
         self.voyant("Liens", couleur, f"{r['liens_casses']} lien(s) cassé(s) dont {r['liens_casses_internes']} interne(s) ; "
                                       f"{r['a_verifier_navigateur']} à vérifier à la main.")

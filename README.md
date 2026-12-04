@@ -302,6 +302,7 @@ sous-dossier.
   reprendre plus tard (`--reprendre`) plutôt que relancer tout l'audit. Une page du sitemap en
   erreur (404 d'une page supprimée, 500) interrompt lychee, qui passe alors page par page ; cette
   page, sans liens à vérifier, est notée dans `liens/journal.txt` et ne rend pas le relevé incomplet.
+  Une page qui répond normalement mais dont le relevé a échoué reste, elle, à reprendre.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

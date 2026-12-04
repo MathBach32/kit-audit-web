@@ -8,7 +8,7 @@
   python3 -m liens_resume fusionner DOSSIER
     DOSSIER/par-page/*.json (vérification page par page) → DOSSIER/lychee.json
   python3 -m liens_resume a-reverifier DOSSIER URL
-    pages à vérifier de nouveau, une par ligne : pages refusées (pages_non_verifiees.txt) et, si au
+    pages à vérifier de nouveau, une par ligne : pages non vérifiées (pages_non_verifiees.txt) et, si au
     moins SEUIL_BLOCAGE liens internes ont été refusés (429 ou 503 : blocage par le pare-feu de
     l'hébergeur), les pages qui contiennent ces liens et qui n'ont pas déjà été revérifiées une à une
     (pages_reverifiees.txt)
@@ -115,14 +115,14 @@ def fusionner(dossier):
 
 
 def a_reverifier(dossier, site):
-    """{page : raison} des pages à vérifier de nouveau : refusées en entier (pages_non_verifiees.txt),
+    """{page : raison} des pages à vérifier de nouveau : non vérifiées (pages_non_verifiees.txt),
     ou dont des liens internes ont reçu un 429 ou un 503 (blocage par le pare-feu de l'hébergeur, pas
     un lien cassé : la page est revérifiée en entier lors d'une reprise)."""
     d = Path(dossier)
     pages = {}
     if (d / "pages_non_verifiees.txt").is_file():
         for page in (d / "pages_non_verifiees.txt").read_text(encoding="utf-8").split():
-            pages[page] = "page refusée par le serveur"
+            pages[page] = "page non vérifiée (refus du serveur ou relevé interrompu)"
     try:
         r = json.loads((d / "lychee.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

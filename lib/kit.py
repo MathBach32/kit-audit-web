@@ -13,6 +13,7 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
   python3 -m kit node              → chemin de Node (celui du PATH s'il est assez récent, sinon une version de nvm)
   python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces() ;
                                      2e ligne « attendre N » si le serveur demande N secondes (Retry-After)
+  python3 -m kit statut URL        → code HTTP final d'une requête GET (redirections suivies), 0 sans réponse
   python3 -m kit allure DOSSIER    → allure de l'audit (voir allure()) puis ses réglages, « CLÉ=valeur »
                                      (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
   python3 -m kit ralentir DOSSIER RAISON → passe l'audit (et le site, pour les prochains audits) à
@@ -399,6 +400,9 @@ def _principal(argv):
         if attente:
             print(f"attendre {attente}")
         return 1 if raison else 0
+    if len(argv) == 3 and argv[1] == "statut":
+        print(recuperer(argv[2], delai=20)[0])
+        return 0
     if len(argv) == 3 and argv[1] == "allure":
         nom = allure(argv[2])
         print(nom)
