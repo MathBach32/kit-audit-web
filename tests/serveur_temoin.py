@@ -8,8 +8,18 @@ serveur de fichiers ne sait pas produire (redirections, délai, en-tête X-Robot
   python3 tests/serveur_temoin.py [PORT]     (défaut 8765 ; 0 = port libre, affiché au démarrage)
 
 « {{base}} » est remplacé dans les fichiers texte par l'adresse du serveur (http://hôte:port).
+
+Pour les tests de blocage et de débit (tests/reprise.sh) :
+  KIT_TEMOIN_REFUS=FICHIER    chemins (un par ligne, « * » pour tous) auxquels répondre 429 « Ralentissez »,
+                              comme un hébergeur qui bloque le poste ; « chemin N » : seulement les N
+                              premières requêtes (blocage qui se lève) ; « chemin N CODE » ou
+                              « chemin - CODE » : répondre CODE (503 : page en maintenance) au lieu de 429 ;
+                              fichier relu à chaque requête
+  KIT_TEMOIN_JOURNAL=FICHIER  une ligne par requête : heure (s), méthode, chemin, code
 """
+import os
 import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,9 +35,37 @@ TYPES = {".html": "text/html; charset=utf-8", ".xml": "application/xml", ".txt":
          ".svg": "image/svg+xml", ".pdf": "application/pdf"}
 
 
+VERROU = threading.Lock()
+VUES = {}   # chemin → requêtes refusées jusqu'ici (blocage limité à N requêtes)
+
+
+def refuse(chemin):
+    """Code du refus à opposer à la requête (KIT_TEMOIN_REFUS), ou 0."""
+    try:
+        with open(os.environ["KIT_TEMOIN_REFUS"], encoding="utf-8") as f:
+            regles = [l.split() for l in f if l.strip()]
+    except (KeyError, OSError):
+        return 0
+    for regle in regles:
+        if regle[0] in ("*", chemin):
+            code = int(regle[2]) if len(regle) > 2 else 429
+            if len(regle) == 1 or regle[1] == "-":
+                return code
+            with VERROU:
+                VUES[regle[0]] = VUES.get(regle[0], 0) + 1
+                return code if VUES[regle[0]] <= int(regle[1]) else 0
+    return 0
+
+
 class Gestionnaire(SimpleHTTPRequestHandler):
     def log_message(self, *args):  # silencieux : le kit a ses propres journaux
         pass
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        if os.environ.get("KIT_TEMOIN_JOURNAL"):
+            with VERROU, open(os.environ["KIT_TEMOIN_JOURNAL"], "a", encoding="utf-8") as f:
+                f.write(f"{time.time():.3f}\t{self.command}\t{self.path}\t{code}\n")
 
     def do_HEAD(self):
         self.repondre(corps=False)
@@ -38,6 +76,14 @@ class Gestionnaire(SimpleHTTPRequestHandler):
     def repondre(self, corps):
         chemin = self.path.split("?", 1)[0].split("#", 1)[0]
         time.sleep(DELAIS.get(chemin, 0))
+        code = refuse(chemin)
+        if code == 429:
+            self.envoyer(429, "text/html; charset=utf-8", "<!doctype html><title>HTTP 429</title><h1>Ralentissez</h1>".encode(),
+                         corps, {"Retry-After": "1"})
+            return
+        if code:
+            self.envoyer(code, "text/html; charset=utf-8", f"<!doctype html><title>HTTP {code}</title><h1>Maintenance</h1>".encode(), corps)
+            return
         if chemin in REDIRECTIONS:
             self.send_response(301)
             self.send_header("Location", REDIRECTIONS[chemin])

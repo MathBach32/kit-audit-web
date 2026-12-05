@@ -5,26 +5,33 @@
 #
 # Lighthouse sur toutes les pages avec Unlighthouse (mobile, bridage comparable à PageSpeed Insights).
 #
-# Usage : bin/unlighthouse URL [--pages FICHIER] [--max N] [--dossier DOSSIER]
-#   --pages  pages à mesurer (défaut : pages HTML trouvées par bin/seo, sinon le sitemap ;
-#            sans liste, Unlighthouse explore lui-même le site)
-#   --max    nombre maximal de pages (défaut 500)
+# Usage : bin/unlighthouse URL [--pages FICHIER] [--max N] [--reprendre] [--dossier DOSSIER]
+#   --pages      pages à mesurer (défaut : pages HTML trouvées par bin/seo, sinon le sitemap ;
+#                sans liste, Unlighthouse explore lui-même le site)
+#   --max        nombre maximal de pages (défaut 500)
+#   --reprendre  garde les pages déjà mesurées et ne mesure que les autres (écartées par Unlighthouse,
+#                ou apparues depuis dans l'exploration SEO) ; elles s'ajoutent à ci-result.json et aux
+#                résumés, pas au rapport consultable
+#
+# Navigateurs simultanés selon l'allure de l'audit (4, 2 ou 1 : lib/kit.py, ALLURES).
 #
 # Sortie : unlighthouse/rapport/ (ci-result.json et rapport consultable, à ouvrir via un petit
-# serveur : python3 -m http.server -d unlighthouse/rapport) et unlighthouse/resume.csv
+# serveur : python3 -m http.server -d unlighthouse/rapport), unlighthouse/resume.csv et
+# non_mesurees.txt (pages écartées : erreur, page refusée par le serveur ou écran interstitiel)
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--pages --max"
+DRAPEAUX="--reprendre"
 lire_arguments "$@"
 exiger unlighthouse-ci
 exiger_node
 exiger_navigateur
 preparer_sortie unlighthouse
 export UNLIGHTHOUSE_MAX_ROUTES="${OPTS[--max]:-500}"
-options=()
 pages="$(pages_a_auditer)"
-if [ "$(wc -l < "$pages")" -gt 1 ]; then
-  # chemins relatifs des pages du même site, séparés par des virgules (désactive l'exploration)
-  chemins="$("$PYTHON" - "$SITE_URL" "$pages" <<'EOF'
+# chemins LISTE : chemins relatifs des pages du même site, séparés par des virgules (option --urls
+# d'Unlighthouse, qui désactive l'exploration)
+chemins() {
+  "$PYTHON" - "$SITE_URL" "$1" <<'EOF'
 import sys, urllib.parse
 from kit import lire_liste, meme_site
 site, fichier = sys.argv[1], sys.argv[2]
@@ -32,12 +39,10 @@ chemins = []
 for u in lire_liste(fichier):
     if meme_site(u, site):
         p = urllib.parse.urlsplit(u)
-        chemins.append(p.path + ("?" + p.query if p.query else ""))
+        chemins.append((p.path or "/") + ("?" + p.query if p.query else ""))
 print(",".join(dict.fromkeys(chemins)))
 EOF
-)"
-  options+=(--urls "$chemins")
-fi
+}
 # Unlighthouse laisse un navigateur sans tête en partant, et puppeteer lance chaque navigateur dans sa
 # propre session, hors du groupe d'unlighthouse-ci. Celui-ci tourne donc dans son propre groupe de
 # processus (setsid), avec les profils de ses navigateurs dans un dossier temporaire qui lui est propre
@@ -45,8 +50,7 @@ fi
 TEMPORAIRE="$(mktemp -d -t kit-unlighthouse.XXXXXX)" || echec "dossier temporaire impossible à créer"
 GROUPE=""
 # nettoyer : arrête les processus restants du groupe d'unlighthouse-ci et les navigateurs dont le profil
-# est dans $TEMPORAIRE (reconnu à son suffixe aléatoire) : SIGTERM, puis SIGKILL après 3 s ; supprime
-# ensuite $TEMPORAIRE.
+# est dans $TEMPORAIRE (reconnu à son suffixe aléatoire) : SIGTERM, puis SIGKILL après 3 s.
 nettoyer() {
   local essai restants
   for essai in 1 2 3 4 5 6 7 8 9 10 11; do
@@ -55,22 +59,58 @@ nettoyer() {
     kill -s "$([ "$essai" -le 10 ] && echo TERM || echo KILL)" "${restants[@]}" 2> /dev/null
     sleep 0.3
   done
-  rm -rf -- "$TEMPORAIRE"
 }
-trap 'nettoyer; exit 130' INT
-trap 'nettoyer; exit 143' TERM HUP
-attendre_acces
-# Unlighthouse exige un dossier de sortie qui lui soit propre ; il écrit aussi dans le dossier courant
-(cd "$SORTIE" && PUPPETEER_TMP_DIR="$TEMPORAIRE" exec setsid unlighthouse-ci --site "$SITE_URL" \
-  --config-file "$KIT_RACINE/config/unlighthouse.config.mjs" --output-path "$SORTIE/rapport" --no-cache \
-  "${options[@]}") < /dev/null > "$SORTIE/journal.txt" 2>&1 &
-GROUPE=$!
-wait "$GROUPE"
-code=$?
-nettoyer
+trap 'nettoyer; rm -rf -- "$TEMPORAIRE"; exit 130' INT
+trap 'nettoyer; rm -rf -- "$TEMPORAIRE"; exit 143' TERM HUP
+# mesurer DOSSIER [option…] : unlighthouse-ci, rapport dans DOSSIER/rapport, journal dans
+# DOSSIER/journal.txt ; code de retour dans CODE. Unlighthouse exige un dossier de sortie qui lui soit
+# propre ; il écrit aussi dans le dossier courant.
+mesurer() {
+  local dossier="$1"; shift
+  mkdir -p "$dossier"
+  (cd "$dossier" && PUPPETEER_TMP_DIR="$TEMPORAIRE" exec setsid unlighthouse-ci --site "$SITE_URL" \
+    --config-file "$KIT_RACINE/config/unlighthouse.config.mjs" --output-path "$dossier/rapport" --no-cache \
+    "$@") < /dev/null >> "$dossier/journal.txt" 2>&1 &
+  GROUPE=$!
+  wait "$GROUPE"
+  CODE=$?
+  nettoyer
+  GROUPE=""
+}
+CODE=""
+if [ -n "$REPRISE" ] && [ -s "$SORTIE/rapport/ci-result.json" ]; then
+  "$PYTHON" -m unlighthouse_resume manquantes "$SORTIE" > "$SORTIE/pages-a-mesurer.txt"
+  if [ -s "$SORTIE/pages-a-mesurer.txt" ]; then
+    journal "$(wc -l < "$SORTIE/pages-a-mesurer.txt") page(s) à mesurer de nouveau"
+    complement="$SORTIE/complements/$(date +%H%M%S)"
+    liste_chemins="$(chemins "$SORTIE/pages-a-mesurer.txt")"
+    # sans chemin du site (pages d'un autre hôte), --urls vide relancerait toute l'exploration
+    if [ -z "$liste_chemins" ]; then
+      journal "attention : aucune des pages à mesurer n'appartient au site $SITE_URL"
+    elif attendre_acces; then
+      mesurer "$complement" --urls "$liste_chemins"
+    fi
+    if [ -s "$complement/rapport/ci-result.json" ]; then
+      "$PYTHON" -m unlighthouse_resume fusionner "$SORTIE" "$complement/rapport/ci-result.json"
+    else
+      journal "attention : reprise d'Unlighthouse sans résultat (code ${CODE:-non lancé}, voir ${complement#"$DOSSIER_AUDIT/"}/journal.txt)"
+      echo "reprise sans résultat (code ${CODE:-non lancé}) : voir ${complement#"$SORTIE/"}/journal.txt" >> "$SORTIE/journal.txt"
+    fi
+  fi
+else
+  rm -rf -- "${SORTIE:?}/rapport" "$SORTIE/complements"
+  options=()
+  if [ "$(wc -l < "$pages")" -gt 1 ]; then
+    liste_chemins="$(chemins "$pages")"
+    [ -n "$liste_chemins" ] && options+=(--urls "$liste_chemins")
+  fi
+  attendre_acces || { rm -rf -- "$TEMPORAIRE"; echec "le site refuse l'accès (refus.tsv) : mesures à reprendre plus tard"; }
+  mesurer "$SORTIE" "${options[@]}"
+fi
 trap - INT TERM HUP
-[ -s "$SORTIE/rapport/ci-result.json" ] || echec "Unlighthouse a échoué (code $code, voir journal.txt)"
+rm -rf -- "$TEMPORAIRE"
+[ -s "$SORTIE/rapport/ci-result.json" ] || echec "Unlighthouse a échoué (code ${CODE:-?}, voir journal.txt)"
 "$PYTHON" -m unlighthouse_resume "$SORTIE" || echec "résumé d'Unlighthouse impossible"
 # Pages écartées par Unlighthouse (erreur, page refusée ou interstitielle) : consignées par le résumé
-[ -s "$SORTIE/non_mesurees.txt" ] && journal "attention : $(wc -l < "$SORTIE/non_mesurees.txt") page(s) non mesurée(s) (voir unlighthouse/non_mesurees.txt)"
+[ -s "$SORTIE/non_mesurees.txt" ] && journal "attention : $(wc -l < "$SORTIE/non_mesurees.txt") page(s) non mesurée(s) (voir unlighthouse/non_mesurees.txt), à reprendre (bin/tout --reprendre)"
 exit 0

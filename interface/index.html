@@ -68,6 +68,16 @@
           <p id="max-aide" class="aide">Pour le référencement, l'inventaire, les liens, l'accessibilité et Unlighthouse.</p>
         </div>
         <div class="champ">
+          <label for="allure">Allure des requêtes</label>
+          <select id="allure" name="allure" aria-describedby="allure-aide">
+            <option value="">Automatique (celle retenue pour le site)</option>
+            <option value="normale">Normale</option>
+            <option value="prudente">Prudente</option>
+            <option value="lente">Lente</option>
+          </select>
+          <p id="allure-aide" class="aide">Plus lente, l'audit évite les blocages des hébergeurs qui limitent les robots, mais dure plus longtemps. Après un blocage, le kit ralentit de lui-même et retient l'allure pour le site.</p>
+        </div>
+        <div class="champ">
           <label for="voisins">Domaines voisins <span class="facultatif">(facultatif)</span></label>
           <input id="voisins" name="voisins" type="text" spellcheck="false" autocomplete="off" placeholder="exemple.com exemple.net" aria-describedby="voisins-aide">
           <p id="voisins-aide" class="aide">Variantes du nom de domaine dont on vérifie la résolution DNS (outil « En-têtes et domaine »), séparées par des espaces.</p>

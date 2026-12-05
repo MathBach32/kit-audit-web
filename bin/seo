@@ -21,5 +21,24 @@ OPTIONS="--max"
 lire_arguments "$@"
 [ -x "$KIT_RACINE/.venv/bin/python" ] || echec "environnement Python absent : lancer ./installer.sh"
 preparer_sortie seo
-rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"   # jamais de liste périmée
+# Liste des pages de l'exploration précédente mise de côté : remise en place si celle-ci échoue sans
+# rien trouver (site bloqué…), pour que les outils suivants aient encore des pages à mesurer.
+[ -s "$DOSSIER_AUDIT/urls_html.txt" ] && mv -f "$DOSSIER_AUDIT/urls_html.txt" "$SORTIE/urls_html.precedent.txt"
+rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"
 "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
+code=$?
+if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
+  if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
+  else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi
+fi
+# Pages refusées en 429 malgré les nouveaux essais de Scrapy : le serveur demande de ralentir, l'audit
+# passe à l'allure suivante, retenue pour les prochains audits du site (comme attendre_acces).
+n429="$("$PYTHON" -c 'import csv, sys
+try:
+    print(sum(1 for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")) if str(r.get("statut", "")).split(".")[0] == "429"))
+except OSError:
+    print(0)' "$SORTIE/pages.csv")"
+if [ "${n429:-0}" -gt 0 ]; then
+  journal "$n429 page(s) refusée(s) par le serveur (code 429 : trop de requêtes) : allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "code 429 : trop de requêtes (exploration)") (retenue pour les prochains audits du site)"
+fi
+exit "$code"

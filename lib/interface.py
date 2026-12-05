@@ -133,6 +133,18 @@ def valider_max(valeur):
     return valeur
 
 
+ALLURES = ("normale", "prudente", "lente")
+
+
+def valider_allure(valeur):
+    """"" (allure automatique : celle retenue pour le site) ou une allure de lib/kit.py."""
+    if valeur in (None, "", "auto"):
+        return ""
+    if valeur not in ALLURES:
+        raise Refus(400, "Allure inconnue (normale, prudente ou lente).")
+    return valeur
+
+
 def valider_voisins(texte):
     """Noms de domaine séparés par des espaces ou des virgules (passés à dig par bin/entetes)."""
     if texte in (None, ""):
@@ -284,12 +296,17 @@ class Travail:
             self.cond.notify_all()
 
     def _statut_final(self, code):
-        """bin/tout finit toujours par « journal | tee » (code 0) : le bilan vient des états des outils.
-        Échec si la synthèse n'a pas produit son PDF ; « termine_echecs » si un outil a échoué."""
-        if code != 0 or self.etats.get("synthese", {}).get("etat") != "reussi" \
+        """bin/tout finit en code 1 quand un outil est incomplet ou en échec, 0 sinon. Échec si la
+        synthèse n'a pas produit son PDF ; « termine_echecs » si un outil a échoué ou reste incomplet
+        (bilan.json, lib/bilan.py)."""
+        if code not in (0, 1) or self.etats.get("synthese", {}).get("etat") != "reussi" \
                 or not (self.dossier / "synthese/synthese.pdf").is_file():
             return "echec"
-        return "termine_echecs" if any(e["etat"] == "echec" for e in self.etats.values()) else "termine"
+        bilan = (lire_json(self.dossier / "bilan.json") or {}).get("outils", {}) if self.genre in ("audit", "reprise") else {}
+        for nom, e in bilan.items():
+            if nom in self.etats and e.get("etat") in ("echec", "incomplet"):
+                self.etats[nom].update(etat="echec" if e["etat"] == "echec" else "incomplet", detail=e.get("resume", ""))
+        return "termine_echecs" if code == 1 or any(e["etat"] in ("echec", "incomplet") for e in self.etats.values()) else "termine"
 
     def ajouter(self, ligne):
         with self.cond:
@@ -304,6 +321,8 @@ class Travail:
     # complétées par .etats.tsv (code et durée de chaque outil terminé ; supprimé en fin d'audit).
     def _analyser(self, ligne):
         m = re.match(r"^\[\d\d:\d\d:\d\d\] === (\S+)$", ligne)
+        if m and m.group(1) not in self.etats and m.group(1) in self.libelles:   # ajouté par une reprise
+            self.etats[m.group(1)] = {"etat": "attente"}
         if m and m.group(1) in self.etats:
             self._lire_etats()
             if self.courant:
@@ -369,7 +388,7 @@ class Travail:
             except (ProcessLookupError, PermissionError):
                 pass
             signaler(pids, signal.SIGKILL)
-            if self.genre == "audit":       # bin/tout, arrêté net, n'a rien pu écrire dans son journal
+            if self.genre in ("audit", "reprise"):   # bin/tout, arrêté net, n'a rien pu écrire dans son journal
                 try:
                     with (self.dossier / "journal.txt").open("a", encoding="utf-8") as j:
                         j.write(f"[{time.strftime('%H:%M:%S')}] audit arrêté depuis l'interface graphique\n")
@@ -394,6 +413,7 @@ class Travail:
                 "statut": self.statut, "code": self.code, "debut": self.debut, "fin": self.fin, "lignes": self.decalage + len(self.lignes),
                 "outils": [{"nom": n, "libelle": self.libelles.get(n, n), **e} for n, e in self.etats.items()],
                 "echecs": [self.libelles.get(n, n) for n, e in self.etats.items() if e["etat"] == "echec" and n != "synthese"],
+                "incomplets": [self.libelles.get(n, n) for n, e in self.etats.items() if e["etat"] == "incomplet"],
                 "synthese": (synthese / "synthese.html").is_file(), "pdf": (synthese / "synthese.pdf").is_file(),
                 # synthèse produite par ce travail, ou laissée par un passage précédent (arrêt, échec)
                 "produite": produite, "synthese_date": date_fichier(synthese / "synthese.html"),
@@ -437,7 +457,12 @@ def decrire_audit(d, libelles, travail):
     en_cours, occupe = bool(travail and travail.en_cours() and travail.dossier == d), dossier_occupe(d)
     return {
         "domaine": d.parent.name, "date": d.name, "chemin": f"{d.parent.name}/{d.name}", "site": site,
-        "reussis": [nommer(o) for o in outils if o.get("code") == 0], "echecs": [nommer(o) for o in outils if o.get("code") != 0],
+        # état du bilan (lib/bilan.py) s'il est connu : un outil en code 0 peut être incomplet
+        "reussis": [nommer(o) for o in outils if o.get("etat", "reussi" if o.get("code") == 0 else "echec") == "reussi"],
+        "incomplets": [nommer(o) for o in outils if o.get("etat") == "incomplet"],
+        "echecs": [nommer(o) for o in outils if o.get("etat", "reussi" if o.get("code") == 0 else "echec") == "echec"],
+        "diagnostic": resumer_diagnostic(d, libelles),
+        "allure": (m.get("allure") or "") if isinstance(m.get("allure"), str) else "",
         "voyants": v.get("voyants", []), "chiffres": v.get("chiffres", []),
         "synthese": (d / "synthese/synthese.html").is_file(), "pdf": pdf.is_file(),
         "pdf_date": date_fichier(pdf),
@@ -449,6 +474,22 @@ def decrire_audit(d, libelles, travail):
         # synthèse plus ancienne que le dernier manifeste : sa production a échoué au dernier passage
         "synthese_perimee": page.is_file() and manifeste.is_file() and page.stat().st_mtime < manifeste.stat().st_mtime,
     }
+
+
+def resumer_diagnostic(d, libelles):
+    """Causes probables des outils incomplets ou en échec (diagnostic.json, lib/diagnostic.py), ou None."""
+    diag = lire_json(d / "diagnostic.json")
+    if not isinstance(diag, dict) or not diag.get("outils"):
+        return None
+    outils = []
+    for o in diag["outils"]:
+        if not isinstance(o, dict) or not o.get("causes"):
+            continue
+        outils.append({"nom": o.get("outil", ""), "libelle": libelles.get(o.get("outil"), o.get("outil", "")),
+                       "resume": str(o.get("resume", "")), "etat": o.get("etat", ""),
+                       "causes": [{"libelle": str(c.get("libelle", "")), "remede": str(c.get("remede", ""))}
+                                  for c in o["causes"][:3] if isinstance(c, dict)]})
+    return {"outils": outils, "demande": str(diag.get("demande_claude", "")), "commande": str(diag.get("commande_reprise", ""))}
 
 
 def lister_audits(libelles, travail):
@@ -622,6 +663,7 @@ class Gestionnaire(BaseHTTPRequestHandler):
             if methode == "POST":
                 self._verifier_jeton()
                 route = {"/api/audits": self._lancer_audit, "/api/arreter": self._arreter, "/api/pdf": self._regenerer_pdf,
+                         "/api/reprendre": self._reprendre,
                          "/api/ouvrir-dossier": self._ouvrir_dossier, "/api/etat": lambda _: self._etat(True)}.get(chemin)
                 if not route:
                     raise Refus(404, "Adresse inconnue.")
@@ -809,6 +851,7 @@ class Gestionnaire(BaseHTTPRequestHandler):
         if inconnus:
             raise Refus(400, f"Outil inconnu : {', '.join(inconnus)[:200]}.")
         maxi, voisins = valider_max(donnees.get("max")), valider_voisins(donnees.get("voisins"))
+        allure = valider_allure(donnees.get("allure"))
         dossier = RESULTATS / domaine(url) / dt.date.today().isoformat()
         if dossier_occupe(dossier):
             raise Refus(409, "Un audit de ce site est déjà en cours aujourd'hui, lancé hors de l'interface : attendre sa fin.")
@@ -820,7 +863,26 @@ class Gestionnaire(BaseHTTPRequestHandler):
             commande += ["--max", str(maxi)]
         if voisins:
             commande += ["--voisins", voisins]
+        if allure:
+            commande += ["--allure", allure]
         return self.server.demarrer("audit", url, dossier, [n for n in noms if n in choisis] + ["synthese"], commande)
+
+    def _reprendre(self, donnees):
+        """bin/tout --reprendre sur un audit existant : seuls les outils incomplets ou en échec,
+        et seulement ce qui leur manque."""
+        d = dossier_audit(donnees.get("domaine"), donnees.get("date"))
+        if dossier_occupe(d):
+            raise Refus(409, "Un audit est en cours dans ce dossier : attendre sa fin.")
+        try:
+            url = valider_url((d / "site.txt").read_text(encoding="utf-8").strip())
+        except OSError:
+            raise Refus(404, "site.txt absent : adresse du site inconnue pour cet audit.") from None
+        from bilan import bilan
+        outils = bilan(d)["a_reprendre"]
+        if not outils:
+            raise Refus(409, "Rien à reprendre : tous les outils de cet audit sont complets.")
+        return self.server.demarrer("reprise", url, d, outils + ["synthese"],
+                                    [str(RACINE / "bin/tout"), url, "--reprendre", "--dossier", str(d)])
 
     def _arreter(self, _donnees):
         travail = self.server.travail
