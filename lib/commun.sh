@@ -15,7 +15,8 @@
 #   NVM_DIR              dossier de nvm où chercher Node s'il manque au PATH (défaut : ~/.nvm)
 #   KIT_PAUSES_ACCES     pauses en secondes quand le site refuse l'accès (défaut : « 60 120 240 480 »)
 #   KIT_ALLURE           allure imposée : normale, prudente ou lente (défaut : celle retenue pour le site,
-#                        sinon normale ; voir lib/kit.py, ALLURES)
+#                        sinon KIT_ALLURE_DEFAUT, sinon normale ; voir lib/kit.py, ALLURES)
+#   KIT_ALLURE_DEFAUT    allure des sites sans allure retenue (bin/interface --allure la règle)
 
 set -uo pipefail
 

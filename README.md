@@ -66,6 +66,7 @@ Depuis le menu des applications : entrée **« Kit d'audit web »**. Sinon, en l
 bin/interface                     # ouvre l'interface dans une fenêtre du navigateur du kit
 bin/interface --sans-navigateur   # affiche seulement l'adresse, à ouvrir soi-même
 outils/lanceur.sh                 # ajoute (ou remet à jour) l'entrée du menu ; --retirer pour l'enlever
+outils/lanceur.sh --allure prudente   # entrée du menu dont les audits partent à l'allure prudente
 ```
 
 L'entrée du menu (`~/.local/share/applications/kit-audit-web.desktop`, norme freedesktop, donc aussi
@@ -74,6 +75,13 @@ fenêtre ; si un audit tourne, elle attend sa fin et la signale par une notifica
 vont dans `~/.cache/kit-audit-web/interface.log`, et une notification avertit si elle s'arrête sur une
 erreur. L'entrée contient le chemin du kit : après un déplacement du kit, relancer
 `outils/lanceur.sh` (ou `./installer.sh`).
+
+Allure par défaut : `bin/interface --allure prudente` (ou `lente`) fait partir à cette allure les
+audits des sites qui n'ont pas encore d'allure retenue ; le formulaire l'annonce (« Automatique
+(celle retenue pour le site, sinon prudente) »). L'allure retenue pour un site prime toujours : un
+site ralenti après un blocage n'est jamais audité plus vite. Pour l'entrée du menu, passer par
+`outils/lanceur.sh --allure prudente`, que `./installer.sh` conserve ; ne pas modifier la commande
+dans l'éditeur de menu, qui ajoute des clés traduites refusées par la norme.
 
 Une seule interface tourne par compte : lancée de nouveau, depuis le menu ou un terminal, elle ouvre
 une fenêtre de plus dans celle qui tourne déjà (`--sans-navigateur` démarre au contraire une
@@ -162,7 +170,8 @@ interstitiel, redirections sans fin). Trois mécanismes évitent qu'un audit res
 | Pause entre deux outils | — | 30 s | 2 min |
 
 L'allure se choisit avec `--allure` (ou dans l'interface) ; sans choix, c'est celle retenue pour le
-site, sinon la normale. Une allure choisie devient celle retenue pour le site : `--allure normale`
+site, sinon l'allure par défaut (`KIT_ALLURE_DEFAUT`, réglée par `bin/interface --allure`), sinon la
+normale. Une allure choisie devient celle retenue pour le site : `--allure normale`
 y ramène un site ralenti (l'audit ralentira encore de lui-même au premier refus). Avant chaque page
 mesurée par le navigateur, le kit vérifie qu'elle répond normalement (`attendre_acces`,
 `lib/commun.sh`). Si le site entier refuse (l'accueil aussi), l'audit passe à l'allure suivante, la
