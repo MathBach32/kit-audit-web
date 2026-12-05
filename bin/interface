@@ -8,9 +8,13 @@
 # Petit serveur web local (lib/interface.py) ouvert dans une fenêtre d'application du navigateur
 # du kit ($CHROME_PATH --app, profil dédié dans ~/.cache/kit-audit-web/interface), sinon xdg-open.
 #
-# Usage : bin/interface [--port N] [--sans-navigateur | --lanceur]
+# Usage : bin/interface [--port N] [--allure NOM] [--sans-navigateur | --lanceur]
 #   --port             premier port essayé (défaut 8710 ; s'il est pris, le suivant libre), sur une
 #                      adresse de bouclage 127.x.y.z tirée au hasard à chaque lancement
+#   --allure           allure des audits lancés pour un site qui n'a pas encore d'allure retenue :
+#                      normale (défaut), prudente ou lente (KIT_ALLURE_DEFAUT ; entrée du menu :
+#                      outils/lanceur.sh --allure NOM). Une allure retenue pour le site prime toujours :
+#                      un site ralenti après un blocage n'est jamais audité plus vite
 #   --sans-navigateur  n'ouvre aucune fenêtre : l'adresse est seulement affichée
 #   --lanceur          mode de l'entrée du menu (outils/lanceur.sh) : arrêt à la fermeture de la
 #                      dernière fenêtre (à la fin de l'audit en cours s'il y en a un, signalée par une
@@ -30,6 +34,8 @@ while [ $# -gt 0 ]; do
     -h|--help) aide; exit 0 ;;
     --port) [ $# -ge 2 ] || echec "valeur manquante pour --port"; port="$2"; shift 2 ;;
     --port=*) port="${1#*=}"; shift ;;
+    --allure) [ $# -ge 2 ] || echec "valeur manquante pour --allure"; options+=(--allure "$2"); shift 2 ;;
+    --allure=*) options+=(--allure "${1#*=}"); shift ;;
     --sans-navigateur) options+=(--sans-navigateur); shift ;;
     --lanceur) lanceur=1; options+=(--lanceur); shift ;;
     *) echec "argument inattendu : $1 (voir --help)" ;;

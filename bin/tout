@@ -14,9 +14,10 @@
 #   --seulement     commandes à lancer (la synthèse est toujours produite)
 #   --max           nombre maximal de pages pour seo (environ), inventaire, liens, accessibilite et unlighthouse
 #   --voisins       domaines proches à tester dans bin/entetes
-#   --allure        débit des requêtes vers le site (défaut : celle retenue pour le site après un blocage,
-#                   sinon normale) ; l'audit ralentit encore de lui-même si le site refuse l'accès. Une
-#                   allure choisie devient celle retenue pour les prochains audits du site.
+#   --allure        débit des requêtes vers le site (défaut : celle retenue pour le site, sinon
+#                   KIT_ALLURE_DEFAUT, sinon normale) ; l'audit ralentit encore de lui-même si le site
+#                   refuse l'accès. Une allure choisie devient celle retenue pour les prochains audits
+#                   du site.
 #   --reprendre     reprend un audit existant (le plus récent du site, ou --dossier) : ne relance que les
 #                   outils incomplets ou en échec, et ceux-ci ne refont que ce qui leur manque ; --max et
 #                   --voisins de l'audit d'origine (manifeste.json) valent sauf s'ils sont redonnés

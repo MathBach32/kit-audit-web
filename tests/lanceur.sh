@@ -5,10 +5,14 @@
 #
 # Vérification de l'entrée du menu et du mode lanceur de l'interface, sans écran ni vrai navigateur :
 #   - outils/lanceur.sh, depuis une copie au nom piégé (espace, apostrophe, guillemets, %, $) :
-#     entrée valide (desktop-file-validate s'il est là), chemins bien échappés, --retirer ;
+#     entrée valide (desktop-file-validate s'il est là), chemins bien échappés, --allure (gardée à
+#     la réinstallation), --retirer ;
+#   - allure par défaut : KIT_ALLURE_DEFAUT pour un site sans allure retenue, l'allure retenue
+#     primant ; bin/interface --allure refuse une allure inconnue ;
 #   - bin/interface --lanceur avec un faux navigateur qui tient le profil comme Chrome (lien
 #     SingletonLock) : fenêtre ouverte, journal sans jeton, deuxième lancement reçu par l'interface
-#     en cours (nouvelle fenêtre, autre jeton), arrêt quand le navigateur quitte.
+#     en cours (nouvelle fenêtre, autre jeton), allure par défaut annoncée dans le formulaire, arrêt
+#     quand le navigateur quitte.
 # Tout se passe dans un dossier temporaire (XDG_RUNTIME_DIR, XDG_CACHE_HOME, XDG_DATA_HOME) : ni
 # l'interface ni le menu du compte ne sont touchés. Appelé par tests/verifier.sh ; code 0 si conforme.
 set -uo pipefail
@@ -65,7 +69,28 @@ sys.exit(exec_args(cles["Exec"]) != [sys.argv[2] + "/bin/interface", "--lanceur"
          or cles.get("StartupWMClass") != "KitAuditWeb")
 EOF
 verifier "outils/lanceur.sh --retirer" bash -c '"$1/outils/lanceur.sh" --retirer > /dev/null && [ ! -e "$2" ]' _ "$KIT" "$ENTREE"
+verifier "outils/lanceur.sh --allure prudente : option ajoutée à la commande" \
+  bash -c '"$1/outils/lanceur.sh" --allure prudente > /dev/null && [[ "$(sed -n "s/^Exec=//p" "$2")" == *" --lanceur --allure prudente" ]]' _ "$KIT" "$ENTREE"
+verifier "outils/lanceur.sh sans option : allure de l'entrée en place gardée" \
+  bash -c '"$1/outils/lanceur.sh" > /dev/null && [[ "$(sed -n "s/^Exec=//p" "$2")" == *" --lanceur --allure prudente" ]]' _ "$KIT" "$ENTREE"
+verifier "outils/lanceur.sh --allure normale : option retirée" \
+  bash -c '"$1/outils/lanceur.sh" --allure normale > /dev/null && [[ "$(sed -n "s/^Exec=//p" "$2")" == *" --lanceur" ]]' _ "$KIT" "$ENTREE"
+verifier "outils/lanceur.sh --allure inconnue : refusée (code 2)" \
+  bash -c '"$1/outils/lanceur.sh" --allure rapide 2> /dev/null; [ "$?" = 2 ]' _ "$KIT"
+"$KIT/outils/lanceur.sh" --retirer > /dev/null
 command -v desktop-file-validate > /dev/null || echo "(desktop-file-validate absent : entrée non validée)"
+
+# --- Allure par défaut (bin/interface --allure, KIT_ALLURE_DEFAUT) --------------------------------
+allure_site() {  # allure_site <contenu d'allure.txt, vide : aucun> : allure d'un audit sans --allure
+  rm -rf "$T/allure" && mkdir -p "$T/allure/site/2026-01-01"
+  [ -z "$1" ] || printf '%s\t2026-01-01T00:00\tessai\n' "$1" > "$T/allure/site/allure.txt"
+  KIT_ALLURE_DEFAUT=prudente PYTHONPATH="$RACINE/lib" "$RACINE/.venv/bin/python" -m kit allure "$T/allure/site/2026-01-01" | head -n 1
+}
+verifier "allure par défaut : site sans allure retenue" [ "$(allure_site "")" = prudente ]
+verifier "allure par défaut : l'allure retenue pour le site prime (lente)" [ "$(allure_site lente)" = lente ]
+verifier "allure par défaut : l'allure retenue pour le site prime (normale)" [ "$(allure_site normale)" = normale ]
+verifier "bin/interface --allure inconnue : refusée" \
+  bash -c '"$1/bin/interface" --sans-navigateur --allure rapide 2>&1 | grep -q "invalid choice\|choix invalide"' _ "$RACINE"
 
 # --- Mode lanceur --------------------------------------------------------------------------------
 # Faux navigateur : note l'adresse reçue, puis tient le profil comme Chrome (lien SingletonLock
@@ -80,15 +105,17 @@ while :; do sleep 0.2; done
 EOF
 chmod +x "$CHROME_PATH"
 fenetres() { [ "$(cat "$FAUX_JOURNAL" 2> /dev/null | wc -l)" -ge "$1" ]; }
-repond() { [[ "$(curl -s -o /dev/null -w '%{http_code}' "$1")" == [23]?? ]]; }
+repond() { [[ "$(curl -s -c "$T/cookies" -o /dev/null -w '%{http_code}' "$1")" == [23]?? ]]; }   # garde la session
 arretee() { ! kill -0 "$INTERFACE" 2> /dev/null; }
 PORT="$("$RACINE/.venv/bin/python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 
-"$RACINE/bin/interface" --lanceur --port "$PORT" &
+"$RACINE/bin/interface" --lanceur --port "$PORT" --allure prudente &
 INTERFACE=$!
 verifier "mode lanceur : fenêtre ouverte" attendre 30 fenetres 1
 URL1="$(sed -n 1p "$FAUX_JOURNAL")"
 verifier "mode lanceur : l'interface répond à l'adresse de la fenêtre" attendre 10 repond "$URL1"
+verifier "mode lanceur : allure par défaut annoncée dans le formulaire" \
+  bash -c 'curl -s -b "$1" "$2" | grep -q "celle retenue pour le site, sinon prudente"' _ "$T/cookies" "${URL1%%\?*}"
 verifier "mode lanceur : journal écrit, sans jeton" bash -c 'grep -q "^Interface du kit" "$1" && ! grep -q "jeton=" "$1"' _ "$JOURNAL"
 verifier "mode lanceur : fenêtre repérée par l'interface" attendre 10 grep -q "^Fenêtre ouverte" "$JOURNAL"
 
