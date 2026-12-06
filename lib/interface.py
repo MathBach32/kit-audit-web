@@ -137,7 +137,8 @@ ALLURES = ("normale", "prudente", "lente")
 
 
 def valider_allure(valeur):
-    """"" (allure automatique : celle retenue pour le site) ou une allure de lib/kit.py."""
+    """"" (allure automatique : celle retenue pour le site, sinon l'allure par défaut de l'interface)
+    ou une allure de lib/kit.py."""
     if valeur in (None, "", "auto"):
         return ""
     if valeur not in ALLURES:
@@ -669,7 +670,8 @@ class Gestionnaire(BaseHTTPRequestHandler):
                     raise Refus(404, "Adresse inconnue.")
                 return self._json(200, route(self._corps_json()))
             if chemin == "/":
-                page = (PAGES / "index.html").read_text(encoding="utf-8").replace("__JETON__", self.server.csrf)
+                page = (PAGES / "index.html").read_text(encoding="utf-8").replace("__JETON__", self.server.csrf) \
+                    .replace("__ALLURE_DEFAUT__", os.environ.get("KIT_ALLURE_DEFAUT") or "normale")
                 return self._envoyer(200, page.encode(), "text/html; charset=utf-8", page_interface=True)
             if chemin in STATIQUES:
                 return self._envoyer(200, (PAGES / chemin[1:]).read_bytes(), STATIQUES[chemin], page_interface=True)
@@ -1030,7 +1032,12 @@ def principal(argv):
     p.add_argument("--port", type=int, default=8710)
     p.add_argument("--sans-navigateur", action="store_true")
     p.add_argument("--lanceur", action="store_true")
+    defaut = os.environ.get("KIT_ALLURE_DEFAUT", "")
+    p.add_argument("--allure", choices=ALLURES, default=defaut if defaut in ALLURES else "normale",
+                   help="allure des sites sans allure retenue (défaut : KIT_ALLURE_DEFAUT, sinon normale)")
     args = p.parse_args(argv)
+    # transmise aux audits lancés (bin/tout, lib/kit.py allure_par_defaut)
+    os.environ["KIT_ALLURE_DEFAUT"] = args.allure
     if args.lanceur and args.sans_navigateur:
         p.error("--lanceur et --sans-navigateur s'excluent")
     try:

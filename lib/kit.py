@@ -184,13 +184,20 @@ def memoire_allure(dossier):
     return d.parent / "allure.txt" if re.fullmatch(r"\d{4}-\d\d-\d\d", d.name) else None
 
 
+def allure_par_defaut():
+    """Allure d'un site sans allure retenue : KIT_ALLURE_DEFAUT (bin/interface --allure, entrée du
+    menu) si elle est valide, sinon « normale »."""
+    defaut = os.environ.get("KIT_ALLURE_DEFAUT", "")
+    return defaut if defaut in ALLURES else "normale"
+
+
 def allure(dossier):
     """Allure de l'audit : KIT_ALLURE s'il est donné (option --allure de bin/tout), sinon celle retenue
-    pour le site après un blocage lors d'un audit précédent, sinon « normale » ; puis au moins celle
-    atteinte pendant cet audit après un refus (<dossier>/.allure)."""
+    pour le site lors d'un audit précédent, sinon l'allure par défaut (allure_par_defaut) ; puis au
+    moins celle atteinte pendant cet audit après un refus (<dossier>/.allure)."""
     impose = os.environ.get("KIT_ALLURE", "")
     memoire = memoire_allure(dossier)
-    base = impose if impose in ALLURES else (memoire and _lire_allure(memoire)) or "normale"
+    base = impose if impose in ALLURES else (memoire and _lire_allure(memoire)) or allure_par_defaut()
     return plus_lente(base, _lire_allure(Path(dossier) / ".allure"))
 
 
