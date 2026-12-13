@@ -261,9 +261,10 @@ pages = [(chemin, c) for h, m, chemin, c in toutes if float(h) >= float(sys.argv
          and chemin not in ("/", "/robots.txt", "/sitemap.xml")]
 refus = sum(c == "429" for _, c in pages)
 sitemap = [chemin for chemin, _ in pages if chemin.startswith("/orpheline")]
-# au plus trois tours de requêtes simultanées (4 à l'allure normale) : deux attentes, puis le renoncement
-ok = refus <= 12 and not sitemap
-print(f"{'OK' if ok else 'ÉCHEC':<10} refus persistants : {refus} refus en tout (12 au plus), passe sitemap "
+# au plus quatre tours de requêtes simultanées (4 à l'allure normale) : la première page refusée est laissée
+# de côté après deux attentes, puis l'exploration renonce au premier refus d'une deuxième page
+ok = refus <= 16 and not sitemap
+print(f"{'OK' if ok else 'ÉCHEC':<10} refus persistants : {refus} refus en tout (16 au plus), passe sitemap "
       + ("non lancée" if not sitemap else f"lancée quand même ({', '.join(sitemap)})"))
 sys.exit(0 if ok else 1)
 PY
