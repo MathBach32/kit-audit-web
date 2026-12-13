@@ -67,7 +67,10 @@ def examiner(d, outil):
         except OSError:
             pages = []
         refusees = [f"{p['url']} ({code_page(p.get('statut'))})" for p in pages if str(p.get("statut", "")).split(".")[0] in REFUS]
-        return refusees, len(pages) or None, bool(liste(d / "urls_html.txt"))
+        # exploration arrêtée par des refus persistants : pages connues jamais demandées (seo_advertools)
+        jamais = liste(o / "non_demandees.txt")
+        refusees += [f"{u} (jamais demandée : exploration arrêtée)" for u in jamais]
+        return refusees, (len(pages) + len(jamais)) or None, bool(liste(d / "urls_html.txt"))
     if outil == "inventaire":
         pages = lire_json(o / "pages_html.json") or {}
         return ([f"{u} ({code_page(i.get('statut'))})" for u, i in pages.items() if str(i.get("statut")) in REFUS],

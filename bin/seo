@@ -20,16 +20,36 @@
 OPTIONS="--max"
 lire_arguments "$@"
 [ -x "$KIT_RACINE/.venv/bin/python" ] || echec "environnement Python absent : lancer ./installer.sh"
+definir_dossier
+# Reprise par bin/tout (KIT_SEO_REPRISE) : l'exploration précédente est mise de côté avant que
+# preparer_sortie vide seo/. Si la nouvelle reste incomplète, seo_advertools la complète par les pages
+# obtenues alors (KIT_SEO_PRECEDENT) ; si elle échoue, l'ancienne est remise en place telle quelle.
+PRECEDENT="$DOSSIER_AUDIT/.seo-precedent"
+# liste de pages laissée de côté par une exploration interrompue : remise en place
+[ -s "$DOSSIER_AUDIT/urls_html.txt" ] || { [ -s "$DOSSIER_AUDIT/seo/urls_html.precedent.txt" ] && mv -f "$DOSSIER_AUDIT/seo/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; }
+if [ -z "${KIT_SEO_REPRISE:-}" ]; then
+  rm -rf -- "${PRECEDENT:?}"
+elif compgen -G "$DOSSIER_AUDIT/seo/crawl*.jsonl" > /dev/null; then
+  # reprise précédente interrompue : ses lignes s'ajoutent à celles déjà mises de côté
+  if [ -d "$PRECEDENT" ]; then mv "$DOSSIER_AUDIT/seo" "$PRECEDENT/interrompue-$(date +%s)"; else mv "$DOSSIER_AUDIT/seo" "$PRECEDENT"; fi
+fi
 preparer_sortie seo
 # Liste des pages de l'exploration précédente mise de côté : remise en place si celle-ci échoue sans
 # rien trouver (site bloqué…), pour que les outils suivants aient encore des pages à mesurer.
 [ -s "$DOSSIER_AUDIT/urls_html.txt" ] && mv -f "$DOSSIER_AUDIT/urls_html.txt" "$SORTIE/urls_html.precedent.txt"
 rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"
-# Reprise par bin/tout (KIT_SEO_REPRISE) : l'exploration est refaite en entier ; si elle reste incomplète,
-# les pages de la liste précédente qu'elle n'obtient pas (refusées, non atteintes) y restent
-# (seo_advertools, KIT_SEO_PRECEDENTES)
-KIT_SEO_PRECEDENTES="${KIT_SEO_REPRISE:+$SORTIE/urls_html.precedent.txt}" "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
+# En reprise, l'exploration est refaite en entier ; si elle reste incomplète, les pages de la liste
+# précédente qu'elle n'obtient pas (refusées, non atteintes) y restent (seo_advertools, KIT_SEO_PRECEDENTES)
+KIT_SEO_PRECEDENTES="${KIT_SEO_REPRISE:+$SORTIE/urls_html.precedent.txt}" KIT_SEO_PRECEDENT="${KIT_SEO_REPRISE:+$PRECEDENT}" \
+  "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
 code=$?
+valeur() {   # champ numérique de seo/resume.json, 0 s'il manque
+  "$PYTHON" -c 'import json, sys
+try:
+    print(int(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2]) or 0))
+except (OSError, ValueError):
+    print(0)' "$SORTIE/resume.json" "$1"
+}
 # Attentes demandées par le serveur (Retry-After, lib/scrapy_attente.py), relevées dans les statistiques de Scrapy
 somme() {
   [ -f "$SORTIE/scrapy.log" ] || { echo 0; return; }
@@ -41,18 +61,20 @@ if [ "${attentes:-0}" -gt 0 ]; then
   if [ "$secondes" -lt 60 ]; then duree="$secondes s"; else duree="$((secondes / 60)) min"; fi
   journal "le serveur a demandé d'attendre (Retry-After) : exploration suspendue $attentes fois, $duree en tout"
 fi
-[ -f "$SORTIE/.renonce" ] && journal "attention : refus persistants malgré les attentes : exploration arrêtée, pages non obtenues à reprendre plus tard"
+[ -f "$SORTIE/.renonce" ] && journal "attention : refus persistants malgré les attentes : exploration arrêtée, $(valeur pages_non_demandees) page(s) connue(s) jamais demandée(s) ; pages non obtenues à reprendre plus tard"
+n="$(valeur pages_reprises)"
+[ "$n" -gt 0 ] && journal "reprise incomplète : $n page(s) obtenue(s) par l'exploration précédente, refusée(s) ou non atteinte(s) cette fois, gardée(s)"
+# Pages refusées en 429 par cette exploration malgré les nouveaux essais de Scrapy : le serveur demande de
+# ralentir, l'audit passe à l'allure suivante, retenue pour les prochains audits du site (comme attendre_acces).
+n429="$(valeur refus_429)"
 if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
   if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
   else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi
 fi
-# Pages refusées en 429 malgré les nouveaux essais de Scrapy : le serveur demande de ralentir, l'audit
-# passe à l'allure suivante, retenue pour les prochains audits du site (comme attendre_acces).
-n429="$("$PYTHON" -c 'import csv, sys
-try:
-    print(sum(1 for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")) if str(r.get("statut", "")).split(".")[0] == "429"))
-except OSError:
-    print(0)' "$SORTIE/pages.csv")"
+if [ -d "$PRECEDENT" ]; then
+  if [ "$code" -eq 0 ]; then rm -rf -- "${PRECEDENT:?}"
+  else rm -rf -- "${SORTIE:?}"; mv "$PRECEDENT" "$SORTIE"; journal "exploration en échec : résultats de l'exploration précédente remis en place"; fi
+fi
 if [ "${n429:-0}" -gt 0 ]; then
   journal "$n429 page(s) refusée(s) par le serveur (code 429 : trop de requêtes) : allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "code 429 : trop de requêtes (exploration)") (retenue pour les prochains audits du site)"
 fi
