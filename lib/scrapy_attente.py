@@ -58,7 +58,10 @@ class AttenteRetryAfter:
     def retenir_files(self):
         """Requêtes déjà passées par process_request et en file dans le téléchargeur (une par slot avec un
         délai entre requêtes, davantage aux allures rapides) : leur départ est repoussé à la fin de
-        l'attente, en avançant la date du dernier envoi du slot (Slot.lastseen, horloge de Scrapy)."""
+        l'attente, en avançant la date du dernier envoi du slot (Slot.lastseen, horloge de Scrapy) à
+        cette fin. Scrapy ajoute ensuite le délai entre requêtes : rien n'est retranché d'avance, car
+        ce délai est tiré au hasard à chaque calcul (RANDOMIZE_DOWNLOAD_DELAY) et AutoThrottle peut
+        le réduire entre-temps ; une requête partait sinon avant la fin de l'attente (CI, 13/12/2026)."""
         try:
             slots = list(self.crawler.engine.downloader.slots.values())
         except AttributeError:
@@ -70,7 +73,7 @@ class AttenteRetryAfter:
             # Scrapy 2.19 date lastseen par time.monotonic() ; une version antérieure, par time.time()
             horloge = time.monotonic if abs(vu - time.monotonic()) < abs(vu - time.time()) else time.time
             reste = self.reprise_a - time.monotonic()
-            slot.lastseen = max(vu, horloge() + reste - slot.download_delay())
+            slot.lastseen = max(vu, horloge() + reste)
 
     @staticmethod
     def abandon(request, response):
