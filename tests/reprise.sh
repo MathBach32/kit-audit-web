@@ -158,10 +158,11 @@ grep -q "^=== page" <<< "$r" && ! grep -q "^\[503\]" <<< "$r" && ok "liens refus
 ! grep -q "logo.svg.*503\|document.pdf.*503" "$T/d/2026-01-01/liens/a_verifier.csv" && ok "liens refusés : anciens refus remplacés par la revérification" \
   || ko "liens refusés : anciens 503 encore dans a_verifier.csv"
 
-# 7. Retry-After : contact.html refusée cinq fois (429, Retry-After 1 s). L'exploration suspend tout le
+# 7. Retry-After : cgu.html refusée cinq fois (429, Retry-After 1 s ; page
+#    dont le compteur de refus du serveur témoin n'a pas servi plus haut). L'exploration suspend tout le
 #    temps demandé puis redemande la page, sans rafale et sans attendre la reprise de bin/tout. L'adresse
 #    « …/* » vaut l'accueil, et bin/tout réécrit le site.txt laissé par un lancement arrêté.
-echo "/contact.html 5" > "$T/refus.txt"
+echo "/cgu.html 5" > "$T/refus.txt"
 E="$T/e/2026-01-01"; mkdir -p "$E"; echo "${URL}*" > "$E/site.txt"
 debut="$(date +%s.%N)"
 "$RACINE/bin/tout" "${URL}*" --seulement seo --allure normale --sans-reprise --dossier "$E" > "$T/e1.log" 2>&1
@@ -174,11 +175,11 @@ grep -q "le serveur a demandé d'attendre (Retry-After) : exploration suspendue"
 PYTHONPATH="$RACINE/lib" "$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
 import sys
 r = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
-r = [(float(h), c) for h, m, chemin, c in r if float(h) >= float(sys.argv[2]) and chemin == "/contact.html" and m == "GET"]
+r = [(float(h), c) for h, m, chemin, c in r if float(h) >= float(sys.argv[2]) and chemin == "/cgu.html" and m == "GET"]
 codes = [c for _, c in r]
 ecarts = [b[0] - a[0] for a, b in zip(r, r[1:])]
 ok = codes == ["429"] * 5 + ["200"] and min(ecarts, default=0) >= 0.9
-print(f"{'OK' if ok else 'ÉCHEC':<10} Retry-After : contact.html demandée {len(codes)} fois ({' '.join(codes)}), "
+print(f"{'OK' if ok else 'ÉCHEC':<10} Retry-After : cgu.html demandée {len(codes)} fois ({' '.join(codes)}), "
       f"écart minimal {min(ecarts, default=0):.2f} s (attendu : 5 refus puis la page, 1 s au moins entre deux)")
 sys.exit(0 if ok else 1)
 PY
