@@ -163,7 +163,7 @@ grep -q "^=== page" <<< "$r" && ! grep -q "^\[503\]" <<< "$r" && ok "liens refus
 #    temps demandé puis redemande la page, sans rafale et sans attendre la reprise de bin/tout. L'adresse
 #    « …/* » vaut l'accueil, et bin/tout réécrit le site.txt laissé par un lancement arrêté.
 echo "/cgu.html 5" > "$T/refus.txt"
-E="$T/e/2026-01-01"; mkdir -p "$E"; echo "${URL}*" > "$E/site.txt"
+E="$T/e/2026-01-01"; mkdir -p "$E"; echo "${URL}*" > "$E/site.txt"; touch -d "2026-01-01 08:00" "$E/site.txt"
 debut="$(date +%s.%N)"
 "$RACINE/bin/tout" "${URL}*" --seulement seo --allure normale --sans-reprise --dossier "$E" > "$T/e1.log" 2>&1
 c=$?
@@ -174,17 +174,25 @@ grep -q "le serveur a demandé d'attendre (Retry-After) : exploration suspendue"
   || ko "Retry-After : attentes absentes du journal ($T/e1.log)"
 PYTHONPATH="$RACINE/lib" "$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
 import sys
-r = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
-r = [(float(h), c) for h, m, chemin, c in r if float(h) >= float(sys.argv[2]) and chemin == "/cgu.html" and m == "GET"]
+toutes = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
+toutes = [(float(h), m, chemin, c) for h, m, chemin, c in toutes if float(h) >= float(sys.argv[2])]
+r = [(h, c) for h, m, chemin, c in toutes if chemin == "/cgu.html" and m == "GET"]
 codes = [c for _, c in r]
 ecarts = [b[0] - a[0] for a, b in zip(r, r[1:])]
 ok = codes == ["429"] * 5 + ["200"] and min(ecarts, default=0) >= 0.9
 print(f"{'OK' if ok else 'ÉCHEC':<10} Retry-After : cgu.html demandée {len(codes)} fois ({' '.join(codes)}), "
       f"écart minimal {min(ecarts, default=0):.2f} s (attendu : 5 refus puis la page, 1 s au moins entre deux)")
-sys.exit(0 if ok else 1)
+# toute l'exploration attend, files du téléchargeur comprises : aucune autre requête dans la seconde qui suit
+# un refus (journal du serveur à la réponse ; lente.html, servie en 2 s, a pu partir avant le refus)
+pendant = [f"{chemin} (+{h - t:.2f} s)" for t, c in r if c == "429" for h, m, chemin, _ in toutes
+           if t + 0.25 < h < t + 0.9 and chemin != "/lente.html"]
+print(f"{'OK' if not pendant else 'ÉCHEC':<10} Retry-After : aucune requête pendant les attentes"
+      + (f" ; parties quand même : {', '.join(pendant[:5])}" if pendant else ""))
+sys.exit(0 if ok and not pendant else 1)
 PY
-[ "$(cat "$E/site.txt")" = "$URL" ] && ok "adresse « ${URL}* » ramenée à l'accueil, site.txt réécrit" \
-  || ko "site.txt : « $(cat "$E/site.txt") » au lieu de $URL"
+[ "$(cat "$E/site.txt")" = "$URL" ] && [ "$(stat -c %Y "$E/site.txt")" = "$(date -d "2026-01-01 08:00" +%s)" ] \
+  && ok "adresse « ${URL}* » ramenée à l'accueil, site.txt réécrit à sa date d'origine" \
+  || ko "site.txt : « $(cat "$E/site.txt") » du $(date -r "$E/site.txt" +%F) au lieu de $URL du 2026-01-01"
 s="$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["site"])' "$E/seo/resume.json" 2> /dev/null)"
 [ "$s" = "$URL" ] && ! grep -q '/\*' "$E/seo/pages.csv" && ok "exploration partie de l'accueil, pas d'une adresse « /* »" \
   || ko "exploration partie de « $s » ($E/seo/pages.csv)"

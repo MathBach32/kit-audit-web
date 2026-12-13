@@ -185,8 +185,11 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
                   # Retry-After respecté (lib/scrapy_attente.py) ; le 429 n'est plus réessayé en rafale par
                   # Scrapy (liste en texte : advertools passerait une liste en JSON, que Scrapy découperait mal)
                   "DOWNLOADER_MIDDLEWARES": {"scrapy_attente.AttenteRetryAfter": 560},
+                  # pas plus de requêtes en cours que n'en accepte le site : sinon Scrapy en met d'avance dans la
+                  # file du téléchargeur (16 par défaut), qui partiraient pendant une attente demandée par le serveur
+                  "CONCURRENT_REQUESTS": int(reglage("SEO_SIMULTANEES", 4)),
                   "RETRY_HTTP_CODES": "500,502,503,504,522,524,408",
-                  **{f"KIT_{nom}": os.environ[f"KIT_SEO_{nom}"] for nom in ("REFUS_MAX", "ATTENTE_MAX", "ATTENTE_TOTALE")
+                  **{f"KIT_{nom}": os.environ[f"KIT_SEO_{nom}"] for nom in ("REFUS_MAX", "ATTENTE_MAX", "ATTENTE_TOTALE", "ATTENTE_DEFAUT")
                      if os.environ.get(f"KIT_SEO_{nom}")},
                   "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
                   "LOG_FILE": str(dossier / "scrapy.log"), "LOG_LEVEL": "INFO",
@@ -633,18 +636,30 @@ def principal(url, dossier, max_pages=2000):
     cols = ["url", "code", "probleme", "detail", "categorie", "gravite"]
     pd.DataFrame(problemes, columns=cols).to_csv(d / "problemes.csv", index=False)
     en_200 = [p["url"] for p in pages if p["statut"] == 200]
-    # Reprise (bin/seo, KIT_SEO_PRECEDENTES) : une page HTML de la liste précédente que cette exploration
-    # n'a pas obtenue (refusée en 429 ou 503, sans réponse, ou jamais atteinte faute de la page qui y
-    # menait) reste dans la liste, à la fin : une exploration bloquée ne doit pas retirer aux outils
-    # suivants des pages déjà connues (le 12/12/2026, 204 pages étaient tombées à 37).
+    # Reprise (bin/seo, KIT_SEO_PRECEDENTES) d'une exploration incomplète (refus, pages sans réponse ou
+    # plafond atteint) : une page HTML de la liste précédente que cette exploration n'a pas obtenue
+    # (refusée en 429 ou 503, sans réponse, ou jamais atteinte faute de la page qui y menait) reste dans
+    # la liste, à la fin, dans la limite de --max : une exploration bloquée ne doit pas retirer aux outils
+    # suivants des pages déjà connues (le 12/12/2026, 204 pages étaient tombées à 37). Une exploration
+    # complète fait foi : une page qu'elle n'atteint plus a quitté le site.
     precedentes = Path(os.environ.get("KIT_SEO_PRECEDENTES") or "/nonexistent")
-    if precedentes.is_file():
+    sans_reponse = (0, 429, 503)
+    incomplete = resume["plafond_atteint"] or any(p["statut"] in sans_reponse for p in pages)
+    if precedentes.is_file() and incomplete:
         connues = {normaliser(u) for u in en_200}
-        obtenues = {normaliser(p["url"]) for p in pages if str(p["statut"]) not in ("0", "429", "503")} | set(redirige)
+        obtenues = {normaliser(p["url"]) for p in pages if p["statut"] not in sans_reponse} | set(redirige)
+        gardees = 0
         for u in lire_liste(precedentes):
-            if normaliser(u) not in connues and normaliser(u) not in obtenues and meme_site(u, depart) and est_page(u):
+            if len(en_200) >= max_pages:
+                break
+            n = normaliser(u)
+            if n not in connues and n not in obtenues and meme_site(u, depart) and est_page(u):
                 en_200.append(u)
-                connues.add(normaliser(u))
+                connues.add(n)
+                gardees += 1
+        if gardees:
+            resume["pages_precedentes_gardees"] = gardees
+            print(f"exploration incomplète : {gardees} page(s) de la liste précédente gardée(s), non obtenues cette fois")
     (d.parent / "urls_html.txt").write_text("".join(u + "\n" for u in en_200), encoding="utf-8")  # vide si aucune
     pages_par_code = defaultdict(set)
     for pb in problemes:

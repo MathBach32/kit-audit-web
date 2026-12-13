@@ -62,7 +62,7 @@ def normaliser_url(adresse):
         raise ValueError(f"URL invalide : {adresse}")
     # « https://exemple.fr/* » (tout le site, à la manière d'un motif) : le kit explore déjà tout le site
     # depuis l'adresse donnée ; l'étoile, prise à la lettre, ferait partir l'audit d'une page 404
-    chemin = re.sub(r"\*+$", "", p.path) if not p.query else p.path
+    chemin = re.sub(r"/\*+$", "/", p.path) if not p.query else p.path
     return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), chemin or "/", p.query, ""))
 
 

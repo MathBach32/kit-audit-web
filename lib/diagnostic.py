@@ -91,7 +91,7 @@ CAUSES = [
     {"id": "psi_chargement", "libelle": "Google n'a pas pu charger la page",
      "motifs": [r"FAILED_DOCUMENT_REQUEST", r"ERRORED_DOCUMENT_REQUEST", r"Lighthouse returned error", r"NO_FCP",
                 r"unable to reliably load"],
-     "exclure": r"NOT_HTML|pas au format HTML",   # contenu qui n'est pas une page : cause non_html
+     "exclure": r"NOT_HTML|pas au format HTML|is not HTML",   # contenu qui n'est pas une page : cause non_html
      "passagere": True, "poids": 2,
      "explication": "Les serveurs de Google n'ont pas obtenu la page : site lent, page en erreur, ou pare-feu qui bloque "
                     "les adresses de Google.",

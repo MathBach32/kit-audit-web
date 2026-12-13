@@ -17,7 +17,8 @@ L'exploration renonce à attendre (les pages encore refusées restent « à repr
 
 Un 503 sans Retry-After est une page en erreur : il suit le chemin ordinaire (RetryMiddleware). Le 429
 est retiré de RETRY_HTTP_CODES par seo_advertools : ce middleware s'en charge seul, sans renvoi en
-rafale une fois qu'il a renoncé.
+rafale une fois qu'il a renoncé ; un 503 avec Retry-After auquel il renonce n'est pas non plus renvoyé
+par RetryMiddleware (dont_retry).
 """
 import logging
 import time
@@ -28,8 +29,9 @@ logger = logging.getLogger(__name__)
 
 
 class AttenteRetryAfter:
-    def __init__(self, stats, refus_max=6, attente_max=600.0, attente_totale=10800.0, attente_defaut=60.0):
+    def __init__(self, stats, refus_max=6, attente_max=600.0, attente_totale=10800.0, attente_defaut=60.0, crawler=None):
         self.stats = stats
+        self.crawler = crawler
         self.refus_max = max(int(refus_max), 1)
         self.attente_max = float(attente_max)
         self.attente_totale = float(attente_totale)
@@ -43,7 +45,31 @@ class AttenteRetryAfter:
     def from_crawler(cls, crawler):
         s = crawler.settings
         return cls(crawler.stats, s.getint("KIT_REFUS_MAX", 6), s.getfloat("KIT_ATTENTE_MAX", 600),
-                   s.getfloat("KIT_ATTENTE_TOTALE", 10800), s.getfloat("KIT_ATTENTE_DEFAUT", 60))
+                   s.getfloat("KIT_ATTENTE_TOTALE", 10800), s.getfloat("KIT_ATTENTE_DEFAUT", 60), crawler)
+
+    def retenir_files(self):
+        """Requêtes déjà passées par process_request et en file dans le téléchargeur (une par slot avec un
+        délai entre requêtes, davantage aux allures rapides) : leur départ est repoussé à la fin de
+        l'attente, en avançant la date du dernier envoi du slot (Slot.lastseen, horloge de Scrapy)."""
+        try:
+            slots = list(self.crawler.engine.downloader.slots.values())
+        except AttributeError:
+            return
+        for slot in slots:
+            vu = getattr(slot, "lastseen", 0)
+            if not vu:
+                continue
+            # Scrapy 2.19 date lastseen par time.monotonic() ; une version antérieure, par time.time()
+            horloge = time.monotonic if abs(vu - time.monotonic()) < abs(vu - time.time()) else time.time
+            reste = self.reprise_a - time.monotonic()
+            slot.lastseen = max(vu, horloge() + reste - slot.download_delay())
+
+    @staticmethod
+    def abandon(request, response):
+        """Refus laissé tel quel (page à reprendre) : sans renvoi immédiat par RetryMiddleware, qui
+        réessaierait un 503 en rafale (RETRY_HTTP_CODES), contre la demande d'attente du serveur."""
+        request.meta["dont_retry"] = True
+        return response
 
     async def process_request(self, request, spider=None):
         # attente en cours : la requête part à sa fin (prolongée si un refus survient entre-temps)
@@ -56,40 +82,45 @@ class AttenteRetryAfter:
         return None
 
     def process_response(self, request, response, spider=None):
+        envoi = request.meta.get("kit_envoi", 0)
         if response.status not in (429, 503):
-            self.successifs = 0   # le serveur répond (même par une erreur) : il ne refuse plus
+            # le serveur répond (même par une erreur) à une requête partie après la dernière attente : il
+            # ne refuse plus (une réponse à une requête partie avant ne dit rien de l'attente)
+            if envoi >= self.reprise_a:
+                self.successifs = 0
             return response
         valeur = response.headers.get(b"Retry-After")
         demandee = attente_demandee({"Retry-After": valeur.decode("latin-1") if valeur else ""}, maxi=int(self.attente_max))
         if response.status == 503 and not demandee:
             return response
         if self.renonce:
-            return response
+            return self.abandon(request, response)
         # requête partie avant la fin de la dernière attente (déjà en route au premier refus) : pas
         # un nouveau refus, seulement à redemander une fois l'attente finie
-        en_route = request.meta.get("kit_envoi", 0) < self.reprise_a
+        en_route = envoi < self.reprise_a
+        tentatives = request.meta.get("kit_attentes", 0)
         if not en_route:
             self.successifs += 1
-        tentatives = request.meta.get("kit_attentes", 0)
-        if self.successifs > self.refus_max or self.cumul >= self.attente_totale:
-            self.renonce = True
-            logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : l'exploration "
-                           "n'attend plus, pages refusées à reprendre", response.status, self.successifs, self.cumul)
-            self.stats.set_value("kit/renonce", True)
-            return response
-        if tentatives >= self.refus_max:
-            logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)
-            return response
+            if self.successifs > self.refus_max or self.cumul >= self.attente_totale:
+                self.renonce = True
+                logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : l'exploration "
+                               "n'attend plus, pages refusées à reprendre", response.status, self.successifs, self.cumul)
+                self.stats.set_value("kit/renonce", True)
+                return self.abandon(request, response)
+            if tentatives >= self.refus_max:
+                logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)
+                return self.abandon(request, response)
         if not en_route:
             attente = min((demandee or self.attente_defaut) * 2 ** (self.successifs - 1), self.attente_max)
             attente = min(attente, max(self.attente_totale - self.cumul, 1))
             self.reprise_a = time.monotonic() + attente
+            self.retenir_files()
             self.cumul += attente
             self.stats.inc_value("kit/attentes")
             self.stats.inc_value("kit/attente_s", int(attente))
             logger.info("code %s (Retry-After : %s) : exploration suspendue %d s, puis %s redemandée",
                         response.status, valeur.decode("latin-1") if valeur else "absent", attente, request.url)
         nouvelle = request.copy()
-        nouvelle.meta["kit_attentes"] = tentatives + 1
+        nouvelle.meta["kit_attentes"] = tentatives + (0 if en_route else 1)   # en route : pas une tentative
         nouvelle.dont_filter = True
         return nouvelle

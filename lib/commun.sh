@@ -194,11 +194,14 @@ pages_types() {
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
     # adresse qui n'est pas une page (agents.md de Shopify, retenu par une version antérieure du kit) :
     # écartée, sinon la reprise la redemanderait sans fin (Lighthouse : NOT_HTML)
-    local ecartees
-    ecartees="$(grep -vxFf <("$PYTHON" -m kit pages "$SORTIE/pages.txt") <(pages_restantes "$SORTIE/pages.txt"))"
-    if [ -n "$ecartees" ]; then
-      "$PYTHON" -m kit pages "$SORTIE/pages.txt" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
-      journal "écartée(s) des pages à mesurer, car ce ne sont pas des pages HTML : $(paste -sd ' ' <<< "$ecartees")"
+    # (liste laissée telle quelle si le filtre échoue ou n'y trouve aucune page)
+    local pages ecartees
+    if pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" && [ -n "$pages" ]; then
+      ecartees="$(grep -vxFf <(printf '%s\n' "$pages") <(pages_restantes "$SORTIE/pages.txt"))"
+      if [ -n "$ecartees" ]; then
+        printf '%s\n' "$pages" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
+        journal "écartée(s) des pages à mesurer, car ce ne sont pas des pages HTML : $(paste -sd ' ' <<< "$ecartees")"
+      fi
     fi
     echo "$SORTIE/pages.txt"; return 0
   fi
