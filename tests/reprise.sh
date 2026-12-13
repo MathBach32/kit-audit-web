@@ -7,8 +7,8 @@
 # (KIT_TEMOIN_REFUS, tests/serveur_temoin.py). Vérifie que :
 #   1. un blocage qui se lève est rattrapé par la reprise automatique de bin/tout, qui ne refait que
 #      la page manquante ;
-#   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète » ; l'audit ralentit et
-#      retient son allure pour le site ; le diagnostic désigne le blocage ;
+#   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète », sans arrêter l'exploration ;
+#      l'audit ralentit et retient son allure pour le site ; le diagnostic désigne le blocage ;
 #   2b. une page seule en erreur (503) alors que le site répond est sautée sans ralentir l'audit, et le
 #      diagnostic l'attribue à la page, pas au pare-feu ;
 #   3. un site entièrement bloqué fait échouer les outils sans mesurer de page d'erreur ;
@@ -71,6 +71,8 @@ for outil in seo lighthouse captures; do
   case "$outil:$e" in seo:"incomplet 1"|lighthouse:"incomplet 2"|captures:"incomplet 2") ok "page bloquée : $outil $e" ;;
     *) ko "page bloquée : $outil « $e » (attendu incomplet, la seule page contact.html)" ;; esac
 done
+! grep -q "exploration arrêtée" "$T/b1.log" && ok "page bloquée : une seule page refusée en boucle n'arrête pas l'exploration" \
+  || ko "page bloquée : exploration arrêtée pour la seule contact.html ($T/b1.log)"
 grep -q "ERR contact.html mobile : page refusée" "$T/b1.log" && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
   && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
 grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
