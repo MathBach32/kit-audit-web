@@ -12,8 +12,9 @@ après une attente complète, l'attente suivante double (plafond KIT_ATTENTE_MAX
 
 Une page refusée KIT_REFUS_MAX fois (page bloquée à part) est laissée de côté, à reprendre, et
 l'exploration continue. Elle s'arrête (renoncement) après plus de KIT_REFUS_MAX refus d'affilée malgré les
-attentes, portant sur au moins deux pages (blocage durable du site : une seule page redemandée en boucle
-ne suffit pas, le 13/12/2026 elle arrêtait toute l'exploration et la passe sitemap), ou quand le total
+attentes, portant sur au moins deux pages, la dernière refusée encore après une attente (blocage durable
+du site : une seule page redemandée en boucle ne suffit pas, le 13/12/2026 elle arrêtait toute
+l'exploration et la passe sitemap ; un refus isolé de la page suivante non plus), ou quand le total
 des attentes atteint KIT_ATTENTE_TOTALE secondes : les
 requêtes encore en file sont abandonnées sans partir, et les passes suivantes (autres processus Scrapy,
 même dossier) n'envoient rien, grâce à la marque KIT_MARQUE_RENONCE. Continuer au rythme normal ne
@@ -123,7 +124,7 @@ class AttenteRetryAfter:
         if not en_route:
             self.successifs += 1
             self.serie.add(request.url)
-            if (self.successifs > self.refus_max and len(self.serie) > 1) or self.cumul >= self.attente_totale:
+            if (self.successifs > self.refus_max and len(self.serie) > 1 and tentatives >= 1) or self.cumul >= self.attente_totale:
                 self.renonce = True
                 logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
                                "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)

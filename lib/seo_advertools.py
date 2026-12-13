@@ -23,16 +23,17 @@ est refaite en entier. Si elle reste incomplète, une adresse qu'elle n'obtient 
 l'exploration précédente : la page obtenue alors, sinon son refus. Ces lignes sont recopiées dans
 crawl_precedent.jsonl, relu par la reprise suivante. Une exploration complète fait foi.
 
-Quand l'exploration s'arrête sur des refus persistants (.renonce, lib/scrapy_attente.py), les pages
-connues jamais demandées (sitemap, liens des pages obtenues, redirections) vont dans non_demandees.txt :
-le bilan les compte parmi les pages manquantes.
+Quand l'exploration s'arrête sur des refus persistants (.renonce, lib/scrapy_attente.py), ou après une
+fusion, les pages connues jamais demandées (sitemap, liens des pages obtenues, redirections) vont dans
+non_demandees.txt : le bilan les compte parmi les pages manquantes.
 
-Sorties dans DOSSIER : crawl*.jsonl (une par passe), robots.csv, sitemap.csv, redirections.csv,
+Sorties dans DOSSIER : crawl*.jsonl (une par passe, et crawl_precedent.jsonl en reprise), robots.csv, sitemap.csv, redirections.csv,
 pages.csv (une ligne par page), semantique.csv (balisage de chaque page en 200 et champs manquants),
 liens.csv (liens internes), problemes.csv (une ligne par constat), resume.json ; et ../urls_html.txt : pages HTML en 200, l'accueil d'abord puis par profondeur,
 liste réutilisée par les autres commandes du kit.
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -315,14 +316,23 @@ def source_de(fichier):
 
 def lire_precedent(dossier):
     """(lignes, adresses jamais demandées) de l'exploration précédente mise de côté par bin/seo : tous ses
-    crawl*.jsonl, sous-dossiers compris (reprise interrompue), chacun avec sa source."""
+    crawl*.jsonl, sous-dossiers compris (reprise interrompue), chacun avec sa source. Les fichiers les plus
+    récents d'abord : entre deux lignes obtenues d'une même adresse, fusionner garde la plus fraîche."""
     if not dossier or not Path(dossier).is_dir():
         return pd.DataFrame(), []
     cadres = []
-    for f in sorted(Path(dossier).rglob("crawl*.jsonl")):
+    for f in sorted(Path(dossier).rglob("crawl*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True):
+        # ligne coupée par une interruption : écartée seule, les lignes entières du fichier restent
+        entieres = []
+        for ligne in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                json.loads(ligne)
+                entieres.append(ligne)
+            except ValueError:
+                continue
         try:
-            c = pd.read_json(f, lines=True) if f.stat().st_size else pd.DataFrame()
-        except ValueError:   # fichier tronqué (exploration interrompue)
+            c = pd.read_json(io.StringIO("\n".join(entieres)), lines=True) if entieres else pd.DataFrame()
+        except ValueError:
             continue
         if c.empty or "url" not in c:
             continue
@@ -468,7 +478,8 @@ def principal(url, dossier, max_pages=2000):
     # 38 pages étaient tombées à 9). Recopiées dans crawl_precedent.jsonl, elles survivent à la reprise suivante.
     anciennes, jamais_avant = lire_precedent(os.environ.get("KIT_SEO_PRECEDENT"))
     df = nouvelles
-    if incomplete and not anciennes.empty:
+    fusion = incomplete and not anciennes.empty
+    if fusion:
         df, reprises = fusionner(nouvelles, anciennes)
         if not reprises.empty:
             reprises.to_json(d / PRECEDENT, orient="records", lines=True, force_ascii=False, date_format="iso")
@@ -485,13 +496,16 @@ def principal(url, dossier, max_pages=2000):
     df = df.sort_values("url_n", kind="stable").reset_index(drop=True)
     # Exploration arrêtée par des refus persistants : les pages connues jamais demandées sont comptées
     # (bilan), sans quoi l'audit paraîtrait presque complet (le 13/12/2026 : « 1 page sur 10 manquante »,
-    # pour 254 adresses dans le sitemap)
-    if renonce:
+    # pour 254 adresses dans le sitemap). De même après une fusion : une page reprise de l'exploration
+    # précédente (refusée cette fois) n'a pas fait suivre ses liens, et les pages alors jamais demandées
+    # le restent tant qu'aucune exploration ne les obtient.
+    if renonce or fusion:
         jamais = jamais_demandees(df, redirige, [*urls_sitemap, *jamais_avant], depart, exclue, robots_autorise(d),
                                   max(max_pages - len(df), 0))
         (d / NON_DEMANDEES).write_text("".join(u + "\n" for u in jamais), encoding="utf-8")
         resume["pages_non_demandees"] = len(jamais)
-        print(f"exploration arrêtée : {len(jamais)} page(s) connue(s) jamais demandée(s)")
+        if jamais or renonce:
+            print(f"exploration {'arrêtée' if renonce else 'incomplète'} : {len(jamais)} page(s) connue(s) jamais demandée(s)")
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue

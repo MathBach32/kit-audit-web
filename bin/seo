@@ -27,11 +27,13 @@ definir_dossier
 PRECEDENT="$DOSSIER_AUDIT/.seo-precedent"
 # liste de pages laissée de côté par une exploration interrompue : remise en place
 [ -s "$DOSSIER_AUDIT/urls_html.txt" ] || { [ -s "$DOSSIER_AUDIT/seo/urls_html.precedent.txt" ] && mv -f "$DOSSIER_AUDIT/seo/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; }
+a_des_lignes() { local f; for f in "$1"/crawl*.jsonl; do [ -s "$f" ] && return 0; done; return 1; }
 if [ -z "${KIT_SEO_REPRISE:-}" ]; then
   rm -rf -- "${PRECEDENT:?}"
-elif compgen -G "$DOSSIER_AUDIT/seo/crawl*.jsonl" > /dev/null; then
+elif a_des_lignes "$DOSSIER_AUDIT/seo"; then
   # reprise précédente interrompue : ses lignes s'ajoutent à celles déjà mises de côté
-  if [ -d "$PRECEDENT" ]; then mv "$DOSSIER_AUDIT/seo" "$PRECEDENT/interrompue-$(date +%s)"; else mv "$DOSSIER_AUDIT/seo" "$PRECEDENT"; fi
+  if [ -d "$PRECEDENT" ]; then cible="$PRECEDENT/interrompue-$(date +%Y%m%d-%H%M%S-%N)"; else cible="$PRECEDENT"; fi
+  mv -- "$DOSSIER_AUDIT/seo" "$cible" || echec "impossible de mettre de côté l'exploration précédente ($DOSSIER_AUDIT/seo)"
 fi
 preparer_sortie seo
 # Liste des pages de l'exploration précédente mise de côté : remise en place si celle-ci échoue sans
@@ -67,13 +69,19 @@ n="$(valeur pages_reprises)"
 # Pages refusées en 429 par cette exploration malgré les nouveaux essais de Scrapy : le serveur demande de
 # ralentir, l'audit passe à l'allure suivante, retenue pour les prochains audits du site (comme attendre_acces).
 n429="$(valeur refus_429)"
-if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
-  if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
-  else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi
-fi
-if [ -d "$PRECEDENT" ]; then
-  if [ "$code" -eq 0 ]; then rm -rf -- "${PRECEDENT:?}"
-  else rm -rf -- "${SORTIE:?}"; mv "$PRECEDENT" "$SORTIE"; journal "exploration en échec : résultats de l'exploration précédente remis en place"; fi
+if [ -d "$PRECEDENT" ] && [ "$code" -ne 0 ]; then
+  # reprise en échec : l'exploration précédente est remise en place, avec sa liste de pages, pour que la
+  # liste mesurée par les outils suivants corresponde à l'analyse
+  [ -s "$SORTIE/urls_html.precedent.txt" ] && mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"
+  rm -rf -- "${SORTIE:?}"
+  if mv -- "$PRECEDENT" "$SORTIE"; then journal "exploration en échec : résultats de l'exploration précédente remis en place"
+  else journal "attention : exploration précédente non remise en place, restée dans $PRECEDENT"; fi
+else
+  if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
+    if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
+    else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi
+  fi
+  rm -rf -- "${PRECEDENT:?}"
 fi
 if [ "${n429:-0}" -gt 0 ]; then
   journal "$n429 page(s) refusée(s) par le serveur (code 429 : trop de requêtes) : allure ralentie : $("$PYTHON" -m kit ralentir "$DOSSIER_AUDIT" "code 429 : trop de requêtes (exploration)") (retenue pour les prochains audits du site)"
