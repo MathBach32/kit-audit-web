@@ -207,6 +207,10 @@ class Verification:
             for cle in ("perf", "acces", "bonnes_pratiques", "referencement"):
                 ok = l.get(cle, "").isdigit() and 0 <= int(l[cle]) <= 100
                 self.exiger(ok, f"lighthouse : {cle} = {l.get(cle)!r} pour {l.get('page')} {l.get('strategie')}")
+        for outil in ("lighthouse", "captures"):   # agents.md du sitemap : un fichier Markdown, pas une page type
+            types = (self.d / outil / "pages.txt").read_text(encoding="utf-8").split() if (self.d / outil / "pages.txt").exists() else []
+            self.exiger(len(types) == 6 and not any(p.endswith(".md") for p in types),
+                        f"{outil} : pages types {[urllib.parse.urlsplit(p).path for p in types]} (6 pages HTML attendues, sans agents.md)")
         u = self.lire_csv("unlighthouse/resume.csv")
         self.exiger(len(u) == PAGES_200, f"unlighthouse : {len(u)} pages mesurées au lieu de {PAGES_200}")
         self.exiger(all(l.get("perf", "").isdigit() for l in u), "unlighthouse : score de performance manquant")

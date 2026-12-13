@@ -191,7 +191,17 @@ pages_a_auditer() {
 # pages_types [N] : écrit $SORTIE/pages.txt avec N pages représentatives (défaut 6) et renvoie son chemin
 # (en reprise, la liste de l'exécution précédente de l'outil).
 pages_types() {
-  if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then echo "$SORTIE/pages.txt"; return 0; fi
+  if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
+    # adresse qui n'est pas une page (agents.md de Shopify, retenu par une version antérieure du kit) :
+    # écartée, sinon la reprise la redemanderait sans fin (Lighthouse : NOT_HTML)
+    local ecartees
+    ecartees="$(grep -vxFf <("$PYTHON" -m kit pages "$SORTIE/pages.txt") <(pages_restantes "$SORTIE/pages.txt"))"
+    if [ -n "$ecartees" ]; then
+      "$PYTHON" -m kit pages "$SORTIE/pages.txt" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
+      journal "écartée(s) des pages à mesurer, car ce ne sont pas des pages HTML : $(paste -sd ' ' <<< "$ecartees")"
+    fi
+    echo "$SORTIE/pages.txt"; return 0
+  fi
   if [ -n "${OPTS[--pages]:-}" ]; then
     grep -v '^\s*\(#\|$\)' "${OPTS[--pages]}" > "$SORTIE/pages.txt"
   else

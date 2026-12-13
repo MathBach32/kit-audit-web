@@ -25,8 +25,18 @@ preparer_sortie seo
 # rien trouver (site bloqué…), pour que les outils suivants aient encore des pages à mesurer.
 [ -s "$DOSSIER_AUDIT/urls_html.txt" ] && mv -f "$DOSSIER_AUDIT/urls_html.txt" "$SORTIE/urls_html.precedent.txt"
 rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"
-"$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
+# Reprise par bin/tout (KIT_SEO_REPRISE) : l'exploration est refaite en entier, mais les pages de la liste
+# précédente qu'elle n'obtient pas (refusées, non atteintes) y restent (seo_advertools, KIT_SEO_PRECEDENTES)
+KIT_SEO_PRECEDENTES="${KIT_SEO_REPRISE:+$SORTIE/urls_html.precedent.txt}" "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
 code=$?
+# Attentes demandées par le serveur (Retry-After, lib/scrapy_attente.py), relevées dans les statistiques de Scrapy
+somme() { awk -v cle="'kit/$1':" '$1 == cle { gsub(/[^0-9]/, "", $2); s += $2 } END { print s + 0 }' "$SORTIE/scrapy.log" 2> /dev/null || echo 0; }
+attentes="$(somme attentes)"
+if [ "${attentes:-0}" -gt 0 ]; then
+  secondes="$(somme attente_s)"
+  journal "le serveur a demandé d'attendre (Retry-After) : exploration suspendue $attentes fois, $((secondes / 60)) min en tout"
+  grep -q "'kit/renonce': True" "$SORTIE/scrapy.log" && journal "attention : refus persistants malgré les attentes : l'exploration a cessé d'attendre"
+fi
 if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
   if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
   else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi

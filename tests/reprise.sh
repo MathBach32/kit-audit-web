@@ -19,6 +19,9 @@
 #      reprise revérifie les pages concernées sans relire ces refus dans le cache de lychee ; une page
 #      du sitemap supprimée (404) n'est pas prise pour une page refusée, et une page saine dont le
 #      relevé a échoué reste à reprendre.
+#   7. l'exploration respecte Retry-After : elle suspend tout le temps demandé, sans rafale, et obtient
+#      la page refusée ; une adresse « …/* » vaut l'accueil et bin/tout réécrit site.txt ;
+#   8. une exploration reprise mais bloquée garde dans urls_html.txt les pages déjà connues.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -154,6 +157,55 @@ grep -q "^=== page" <<< "$r" && ! grep -q "^\[503\]" <<< "$r" && ok "liens refus
   || ko "liens refusés : reprise sans revérification ou 503 encore vus ($T/d/2026-01-01/liens/journal.txt)"
 ! grep -q "logo.svg.*503\|document.pdf.*503" "$T/d/2026-01-01/liens/a_verifier.csv" && ok "liens refusés : anciens refus remplacés par la revérification" \
   || ko "liens refusés : anciens 503 encore dans a_verifier.csv"
+
+# 7. Retry-After : contact.html refusée cinq fois (429, Retry-After 1 s). L'exploration suspend tout le
+#    temps demandé puis redemande la page, sans rafale et sans attendre la reprise de bin/tout. L'adresse
+#    « …/* » vaut l'accueil, et bin/tout réécrit le site.txt laissé par un lancement arrêté.
+echo "/contact.html 5" > "$T/refus.txt"
+E="$T/e/2026-01-01"; mkdir -p "$E"; echo "${URL}*" > "$E/site.txt"
+debut="$(date +%s.%N)"
+"$RACINE/bin/tout" "${URL}*" --seulement seo --allure normale --sans-reprise --dossier "$E" > "$T/e1.log" 2>&1
+c=$?
+e="$(etat "$E" seo)"
+[ "$c" -eq 0 ] && [ "$e" = "reussi 0" ] && ok "Retry-After : page refusée cinq fois obtenue par l'exploration elle-même" \
+  || ko "Retry-After : code $c, seo « $e » (voir $T/e1.log)"
+grep -q "le serveur a demandé d'attendre (Retry-After) : exploration suspendue" "$T/e1.log" && ok "Retry-After : attentes annoncées dans le journal" \
+  || ko "Retry-After : attentes absentes du journal ($T/e1.log)"
+PYTHONPATH="$RACINE/lib" "$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
+import sys
+r = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
+r = [(float(h), c) for h, m, chemin, c in r if float(h) >= float(sys.argv[2]) and chemin == "/contact.html" and m == "GET"]
+codes = [c for _, c in r]
+ecarts = [b[0] - a[0] for a, b in zip(r, r[1:])]
+ok = codes == ["429"] * 5 + ["200"] and min(ecarts, default=0) >= 0.9
+print(f"{'OK' if ok else 'ÉCHEC':<10} Retry-After : contact.html demandée {len(codes)} fois ({' '.join(codes)}), "
+      f"écart minimal {min(ecarts, default=0):.2f} s (attendu : 5 refus puis la page, 1 s au moins entre deux)")
+sys.exit(0 if ok else 1)
+PY
+[ "$(cat "$E/site.txt")" = "$URL" ] && ok "adresse « ${URL}* » ramenée à l'accueil, site.txt réécrit" \
+  || ko "site.txt : « $(cat "$E/site.txt") » au lieu de $URL"
+s="$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["site"])' "$E/seo/resume.json" 2> /dev/null)"
+[ "$s" = "$URL" ] && ! grep -q '/\*' "$E/seo/pages.csv" && ok "exploration partie de l'accueil, pas d'une adresse « /* »" \
+  || ko "exploration partie de « $s » ($E/seo/pages.csv)"
+
+# 8. Exploration reprise mais bloquée : une page déjà connue (contact.html), refusée cette fois, reste dans
+#    urls_html.txt pour les outils suivants ; hors reprise, elle en sort comme avant
+echo "/contact.html" > "$T/refus.txt"
+export KIT_SEO_REFUS_MAX=2
+dans_liste() { grep -qx "${URL}contact.html" "$E/urls_html.txt"; }
+rm -f "$T/e/allure.txt" "$E/.allure"
+KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e2.log" 2>&1
+e="$(PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import sys; from bilan import examiner; from pathlib import Path; print(len(examiner(Path(sys.argv[1]), "seo")[0]))' "$E")"
+[ "$e" = 1 ] && dans_liste && ok "liste gardée : page refusée à la reprise de l'exploration encore dans urls_html.txt" \
+  || ko "liste gardée : $e page(s) refusée(s), contact.html $(dans_liste && echo présente || echo absente) ($T/e2.log)"
+rm -f "$T/e/allure.txt" "$E/.allure"
+"$RACINE/bin/tout" "$URL" --reprendre --dossier "$E" > "$T/e3.log" 2>&1
+grep -q "=== seo" "$T/e3.log" && dans_liste && ok "liste gardée : bin/tout --reprendre garde aussi la page refusée" \
+  || ko "liste gardée : bin/tout --reprendre a retiré contact.html ou n'a pas repris l'exploration ($T/e3.log)"
+rm -f "$T/e/allure.txt" "$E/.allure"
+"$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e4.log" 2>&1
+dans_liste && ko "liste gardée : contact.html encore là hors reprise" || ok "liste gardée : hors reprise, la page refusée sort de la liste"
+unset KIT_SEO_REFUS_MAX
 
 if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$T"; else echo "essais conservés : $T"; fi
 exit "$code"
