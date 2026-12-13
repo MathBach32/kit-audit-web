@@ -40,8 +40,8 @@ if [ "${attentes:-0}" -gt 0 ]; then
   secondes="$(somme attente_s)"
   if [ "$secondes" -lt 60 ]; then duree="$secondes s"; else duree="$((secondes / 60)) min"; fi
   journal "le serveur a demandé d'attendre (Retry-After) : exploration suspendue $attentes fois, $duree en tout"
-  grep -q "'kit/renonce': True" "$SORTIE/scrapy.log" && journal "attention : refus persistants malgré les attentes : l'exploration a cessé d'attendre"
 fi
+[ -f "$SORTIE/.renonce" ] && journal "attention : refus persistants malgré les attentes : exploration arrêtée, pages non obtenues à reprendre plus tard"
 if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
   if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
   else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi

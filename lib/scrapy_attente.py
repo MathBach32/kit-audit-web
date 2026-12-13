@@ -10,10 +10,12 @@ pour 20 pages servies en 46 minutes, le 12/12/2026). Ici, au premier refus, tout
 s'arrête le temps demandé, puis la page refusée est redemandée. Si le serveur refuse encore juste
 après une attente complète, l'attente suivante double (plafond KIT_ATTENTE_MAX).
 
-L'exploration renonce à attendre (les pages encore refusées restent « à reprendre », comme avant) :
-- après KIT_REFUS_MAX refus d'affilée malgré les attentes (blocage durable) ;
-- pour une page refusée KIT_REFUS_MAX fois alors que les autres passent (page bloquée à part) ;
-- quand le total des attentes atteint KIT_ATTENTE_TOTALE secondes.
+Une page refusée KIT_REFUS_MAX fois alors que les autres passent (page bloquée à part) est laissée
+de côté, à reprendre. L'exploration s'arrête (renoncement), après KIT_REFUS_MAX refus d'affilée malgré
+les attentes (blocage durable) ou quand le total des attentes atteint KIT_ATTENTE_TOTALE secondes : les
+requêtes encore en file sont abandonnées sans partir, et les passes suivantes (autres processus Scrapy,
+même dossier) n'envoient rien, grâce à la marque KIT_MARQUE_RENONCE. Continuer au rythme normal ne
+ferait qu'accumuler les refus d'un serveur qui bloque. Les pages non obtenues restent « à reprendre ».
 
 Un 503 sans Retry-After est une page en erreur : il suit le chemin ordinaire (RetryMiddleware). Le 429
 est retiré de RETRY_HTTP_CODES par seo_advertools : ce middleware s'en charge seul, sans renvoi en
@@ -21,7 +23,10 @@ rafale une fois qu'il a renoncé ; un 503 avec Retry-After auquel il renonce n'e
 par RetryMiddleware (dont_retry).
 """
 import logging
+import os
 import time
+
+from scrapy.exceptions import IgnoreRequest
 
 from kit import attente_demandee
 
@@ -29,7 +34,8 @@ logger = logging.getLogger(__name__)
 
 
 class AttenteRetryAfter:
-    def __init__(self, stats, refus_max=6, attente_max=600.0, attente_totale=10800.0, attente_defaut=60.0, crawler=None):
+    def __init__(self, stats, refus_max=6, attente_max=600.0, attente_totale=10800.0, attente_defaut=60.0, crawler=None,
+                 marque=None):
         self.stats = stats
         self.crawler = crawler
         self.refus_max = max(int(refus_max), 1)
@@ -39,13 +45,15 @@ class AttenteRetryAfter:
         self.reprise_a = 0.0       # heure (monotone) avant laquelle aucune requête ne part
         self.successifs = 0        # refus d'affilée de requêtes parties après la dernière attente
         self.cumul = 0.0           # secondes d'attente demandées en tout
-        self.renonce = False
+        self.marque = marque      # fichier posé au renoncement, lu par les passes suivantes
+        self.renonce = bool(marque) and os.path.exists(marque)
 
     @classmethod
     def from_crawler(cls, crawler):
         s = crawler.settings
         return cls(crawler.stats, s.getint("KIT_REFUS_MAX", 6), s.getfloat("KIT_ATTENTE_MAX", 600),
-                   s.getfloat("KIT_ATTENTE_TOTALE", 10800), s.getfloat("KIT_ATTENTE_DEFAUT", 60), crawler)
+                   s.getfloat("KIT_ATTENTE_TOTALE", 10800), s.getfloat("KIT_ATTENTE_DEFAUT", 60), crawler,
+                   s.get("KIT_MARQUE_RENONCE") or None)
 
     def retenir_files(self):
         """Requêtes déjà passées par process_request et en file dans le téléchargeur (une par slot avec un
@@ -72,12 +80,18 @@ class AttenteRetryAfter:
         return response
 
     async def process_request(self, request, spider=None):
+        if self.renonce:   # exploration arrêtée : la requête ne part pas
+            self.stats.inc_value("kit/abandonnees")
+            raise IgnoreRequest("exploration arrêtée : refus persistants")
         # attente en cours : la requête part à sa fin (prolongée si un refus survient entre-temps)
         while (reste := self.reprise_a - time.monotonic()) > 0:
             from scrapy.utils.defer import maybe_deferred_to_future
             from twisted.internet import reactor   # celui que Scrapy a installé (import tardif)
             from twisted.internet.task import deferLater
             await maybe_deferred_to_future(deferLater(reactor, reste))
+            if self.renonce:
+                self.stats.inc_value("kit/abandonnees")
+                raise IgnoreRequest("exploration arrêtée : refus persistants")
         request.meta["kit_envoi"] = time.monotonic()
         return None
 
@@ -103,9 +117,12 @@ class AttenteRetryAfter:
             self.successifs += 1
             if self.successifs > self.refus_max or self.cumul >= self.attente_totale:
                 self.renonce = True
-                logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : l'exploration "
-                               "n'attend plus, pages refusées à reprendre", response.status, self.successifs, self.cumul)
+                logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
+                               "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)
                 self.stats.set_value("kit/renonce", True)
+                if self.marque:
+                    with open(self.marque, "w", encoding="utf-8") as f:
+                        f.write(f"{response.status} {request.url}\n")
                 return self.abandon(request, response)
             if tentatives >= self.refus_max:
                 logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)

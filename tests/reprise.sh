@@ -21,7 +21,8 @@
 #      relevé a échoué reste à reprendre.
 #   7. l'exploration respecte Retry-After : elle suspend tout le temps demandé, sans rafale, et obtient
 #      la page refusée ; une adresse « …/* » vaut l'accueil et bin/tout réécrit site.txt ;
-#   8. une exploration reprise mais bloquée garde dans urls_html.txt les pages déjà connues.
+#   8. une exploration reprise mais bloquée garde dans urls_html.txt les pages déjà connues ;
+#   9. face à des refus persistants, l'exploration renonce et s'arrête au lieu d'enchaîner les refus.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -214,6 +215,32 @@ grep -q "=== seo" "$T/e3.log" && dans_liste && ok "liste gardée : bin/tout --re
 rm -f "$T/e/allure.txt" "$E/.allure"
 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e4.log" 2>&1
 dans_liste && ko "liste gardée : contact.html encore là hors reprise" || ok "liste gardée : hors reprise, la page refusée sort de la liste"
+
+# 9. Refus persistants sur tout le site sauf l'accueil (KIT_SEO_REFUS_MAX=2) : l'exploration renonce et
+#    s'arrête aussitôt. Ni le reste de la file ni la passe sitemap (orpheline.html, que seul le sitemap
+#    déclare) ne partent au rythme normal ; à la reprise, les pages déjà connues restent dans la liste.
+printf '/ 0\n/robots.txt 0\n/sitemap.xml 0\n*\n' > "$T/refus.txt"
+rm -f "$T/e/allure.txt" "$E/.allure"
+debut="$(date +%s.%N)"
+KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e5.log" 2>&1
+grep -q "exploration arrêtée" "$T/e5.log" && ok "refus persistants : exploration arrêtée, annoncée dans le journal" \
+  || ko "refus persistants : arrêt absent du journal ($T/e5.log)"
+"$PYTHON" - "$T/requetes.tsv" "$debut" <<'PY' || code=1
+import sys
+toutes = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
+pages = [(chemin, c) for h, m, chemin, c in toutes if float(h) >= float(sys.argv[2]) and m == "GET"
+         and chemin not in ("/", "/robots.txt", "/sitemap.xml")]
+refus = sum(c == "429" for _, c in pages)
+sitemap = [chemin for chemin, _ in pages if chemin.startswith("/orpheline")]
+# au plus trois tours de requêtes simultanées (4 à l'allure normale) : deux attentes, puis le renoncement
+ok = refus <= 12 and not sitemap
+print(f"{'OK' if ok else 'ÉCHEC':<10} refus persistants : {refus} refus en tout (12 au plus), passe sitemap "
+      + ("non lancée" if not sitemap else f"lancée quand même ({', '.join(sitemap)})"))
+sys.exit(0 if ok else 1)
+PY
+grep -qx "${URL}cgu.html" "$E/urls_html.txt" && ok "refus persistants : pages déjà connues gardées dans urls_html.txt" \
+  || ko "refus persistants : cgu.html sortie de urls_html.txt"
+rm -f "$T/refus.txt"
 unset KIT_SEO_REFUS_MAX
 
 if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$T"; else echo "essais conservés : $T"; fi

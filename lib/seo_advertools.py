@@ -43,6 +43,7 @@ from entetes_resume import SECURITE
 from kit import UA, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
 
 RACINE = Path(__file__).resolve().parents[1]
+RENONCE = ".renonce"             # marque posée par lib/scrapy_attente.py quand l'exploration s'arrête
 SEP = "@@"
 TITRE = (30, 65)                 # caractères
 TITRE_PX = 561                   # largeur affichée par Google (Arial 20 px)
@@ -189,6 +190,7 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
                   # file du téléchargeur (16 par défaut), qui partiraient pendant une attente demandée par le serveur
                   "CONCURRENT_REQUESTS": int(reglage("SEO_SIMULTANEES", 4)),
                   "RETRY_HTTP_CODES": "500,502,503,504,522,524,408",
+                  "KIT_MARQUE_RENONCE": str(dossier / RENONCE),   # exploration arrêtée par les refus
                   **{f"KIT_{nom}": os.environ[f"KIT_SEO_{nom}"] for nom in ("REFUS_MAX", "ATTENTE_MAX", "ATTENTE_TOTALE", "ATTENTE_DEFAUT")
                      if os.environ.get(f"KIT_SEO_{nom}")},
                   "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
@@ -290,6 +292,7 @@ def canonique_de(ligne):
 def principal(url, dossier, max_pages=2000):
     d = Path(dossier)
     d.mkdir(parents=True, exist_ok=True)
+    (d / RENONCE).unlink(missing_ok=True)
     catalogue = lire_catalogue()
     resume = {"site": url}
 
@@ -321,6 +324,8 @@ def principal(url, dossier, max_pages=2000):
     exclue = re.compile(exclusions() or r"(?!)")
 
     def passe(urls, nom, source, suivre):
+        if (d / RENONCE).exists():   # une passe précédente a renoncé (refus persistants) : rien n'est demandé
+            return False
         budget = max(max_pages - sum(len(c) for c in cadres), 0)
         urls = [u for u in urls if u not in vus and (u == depart or not exclue.search(u))]
         if len(urls) > budget:  # budget épuisé ou insuffisant : les adresses écartées sont comptées
@@ -644,7 +649,9 @@ def principal(url, dossier, max_pages=2000):
     # complète fait foi : une page qu'elle n'atteint plus a quitté le site.
     precedentes = Path(os.environ.get("KIT_SEO_PRECEDENTES") or "/nonexistent")
     sans_reponse = (0, 429, 503)
-    incomplete = resume["plafond_atteint"] or any(p["statut"] in sans_reponse for p in pages)
+    if (d / RENONCE).exists():
+        resume["exploration_arretee"] = True
+    incomplete = resume["plafond_atteint"] or (d / RENONCE).exists() or any(p["statut"] in sans_reponse for p in pages)
     if precedentes.is_file() and incomplete:
         connues = {normaliser(u) for u in en_200}
         obtenues = {normaliser(p["url"]) for p in pages if p["statut"] not in sans_reponse} | set(redirige)
