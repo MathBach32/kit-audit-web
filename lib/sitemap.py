@@ -97,7 +97,7 @@ def pages_types(url, n, pages):
     # l'accueil, avec ou sans www, n'est pris qu'une fois ; les doublons de la liste sont écartés
     est_accueil = lambda u: meme_site(u, accueil) and urllib.parse.urlsplit(normaliser_url(u)).path.strip("/") == "" \
         and not urllib.parse.urlsplit(u).query
-    autres = list(dict.fromkeys(p for p in pages if not est_accueil(p)))
+    autres = list(dict.fromkeys(p for p in pages if not est_accueil(p) and est_page(p)))   # liste en cache : filtre d'une version antérieure
     profondeur = lambda u: len([s for s in urllib.parse.urlsplit(u).path.split("/") if s])
     triees = sorted(autres, key=lambda u: (profondeur(u), autres.index(u)))
     choix = triees[: max(n - 2, 0)]

@@ -84,6 +84,22 @@ fi
 definir_dossier
 verrouiller_dossier                           # avant de toucher à .etats.tsv et au journal
 export KIT_AUDIT_DOSSIER="$DOSSIER_AUDIT"     # même dossier pour toutes les commandes, même après minuit
+# adresse de l'audit (reprises, synthèse, interface), écrite si elle manque. Celle d'un lancement antérieur
+# qui désigne le même site une fois normalisée (« https://exemple.fr/* », écrite telle quelle par une version
+# antérieure du kit) est remplacée par l'adresse normalisée, à la même date (synthèse : date de l'audit).
+if [ ! -s "$DOSSIER_AUDIT/site.txt" ]; then
+  echo "$SITE_URL" > "$DOSSIER_AUDIT/site.txt"
+else
+  ancien="$(head -n 1 "$DOSSIER_AUDIT/site.txt")"
+  if [ "$ancien" != "$SITE_URL" ]; then
+    if [ "$("$PYTHON" -m kit url "$ancien" 2> /dev/null)" = "$SITE_URL" ]; then
+      echo "$SITE_URL" > "$DOSSIER_AUDIT/site.txt.tmp" && touch -r "$DOSSIER_AUDIT/site.txt" "$DOSSIER_AUDIT/site.txt.tmp" \
+        && mv -f "$DOSSIER_AUDIT/site.txt.tmp" "$DOSSIER_AUDIT/site.txt"
+    else
+      journal "attention : ce dossier est celui d'un audit de $ancien (site.txt), pas de $SITE_URL"
+    fi
+  fi
+fi
 rm -f "$DOSSIER_AUDIT/.pages-apparues"        # pages trouvées par une exploration reprise (voir reprendre)
 if [ -n "${OPTS[--allure]:-}" ]; then          # allure choisie : vaut dès le début, et pour les prochains audits
   "$PYTHON" -m kit retenir "$DOSSIER_AUDIT" "${OPTS[--allure]}" "choisie pour l'audit (--allure)" > /dev/null
@@ -166,7 +182,8 @@ reprendre() {
   for cmd in "${ORDRE[@]}"; do
     [[ "$plan" == *" $cmd "* ]] || continue
     [ "$cmd" = seo ] && avant="$(sort "$DOSSIER_AUDIT/urls_html.txt" 2> /dev/null)"
-    pause_outil; options "$cmd" reprise; lancer "$cmd" "${OPTIONS_CMD[@]}"
+    pause_outil; options "$cmd" reprise
+    if [ "$cmd" = seo ]; then KIT_SEO_REPRISE=1 lancer "$cmd" "${OPTIONS_CMD[@]}"; else lancer "$cmd" "${OPTIONS_CMD[@]}"; fi
     [ "$cmd" = seo ] && comm -13 <(echo "$avant") <(sort "$DOSSIER_AUDIT/urls_html.txt" 2> /dev/null) > "$DOSSIER_AUDIT/.pages-apparues"
     if [ "$cmd" = seo ] && [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       ajouts=""

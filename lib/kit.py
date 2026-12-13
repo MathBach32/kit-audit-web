@@ -7,6 +7,7 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
   python3 -m kit url ADRESSE       → URL normalisée (https:// ajouté, chemin « / » par défaut)
   python3 -m kit domaine URL       → nom d'hôte
   python3 -m kit slug URL          → identifiant de fichier lisible (« accueil », « edition-2026 »…)
+  python3 -m kit pages FICHIER     → lignes de FICHIER qui sont des pages (voir est_page), une par ligne
   python3 -m kit navigateur        → chemin du navigateur (CHROME_PATH, sinon Google Chrome ou Chromium détecté)
                                      KIT_NAVIGATEUR_LIBRE=1 : CHROME_PATH accepté sans contrôle de version
   python3 -m kit version-navigateur CHEMIN → « Google Chrome 155.0… », « Chromium 157.0… » (« … snap » pour le snap)
@@ -39,9 +40,10 @@ from pathlib import Path
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UA =os.environ.get("KIT_UA", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
                               "Chrome/154.0 Safari/537.36 kit-audit-web")
+# md, markdown : fichiers texte, comme l'agents.md que Shopify déclare dans sitemap_agentic_discovery.xml
 EXTENSIONS_RESSOURCES = re.compile(
     r"\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|tiff?|pdf|zip|gz|mp[34]|m4a|mov|avi|webm|ogg|wav|"
-    r"css|js|json|xml|txt|woff2?|ttf|otf|eot|docx?|xlsx?|pptx?|odt|ods)$", re.I)
+    r"css|js|json|xml|txt|md|markdown|woff2?|ttf|otf|eot|docx?|xlsx?|pptx?|odt|ods)$", re.I)
 # Navigateurs reconnus, par ordre de préférence : Google Chrome, puis Chromium (paquet, snap ou chemin direct).
 # Le snap passe avant chromium-browser, qui sur Ubuntu n'est qu'un script de transition vers lui.
 NAVIGATEURS = ("google-chrome-stable", "google-chrome", "chromium", "/snap/bin/chromium", "chromium-browser",
@@ -58,7 +60,10 @@ def normaliser_url(adresse):
     p = urllib.parse.urlsplit(adresse)
     if not p.hostname:
         raise ValueError(f"URL invalide : {adresse}")
-    return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path or "/", p.query, ""))
+    # « https://exemple.fr/* » (tout le site, à la manière d'un motif) : le kit explore déjà tout le site
+    # depuis l'adresse donnée ; l'étoile, prise à la lettre, ferait partir l'audit d'une page 404
+    chemin = re.sub(r"/\*+$", "/", p.path) if not p.query else p.path
+    return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), chemin or "/", p.query, ""))
 
 
 def domaine(url):
@@ -424,6 +429,11 @@ def _principal(argv):
         return 0
     if len(argv) == 5 and argv[1] == "retenir":
         print(retenir(argv[2], argv[3], argv[4]))
+        return 0
+    if len(argv) == 3 and argv[1] == "pages":
+        for u in lire_liste(argv[2]):
+            if est_page(u):
+                print(u)
         return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}
     if len(argv) != 3 or argv[1] not in commandes:

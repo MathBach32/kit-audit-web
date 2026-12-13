@@ -32,6 +32,7 @@ DEFI = "/defi.xml"   # protection anti-robots : 307 vers elle-même avec un cook
 DELAIS = {"/lente.html": 2.0}
 ENTETES = {"/x-robots.html": {"X-Robots-Tag": "noindex"}}
 TYPES = {".html": "text/html; charset=utf-8", ".xml": "application/xml", ".txt": "text/plain; charset=utf-8",
+         ".md": "text/markdown; charset=utf-8",   # agents.md (déclaré dans le sitemap) : pas une page HTML
          ".svg": "image/svg+xml", ".pdf": "application/pdf"}
 
 

@@ -25,8 +25,23 @@ preparer_sortie seo
 # rien trouver (site bloqué…), pour que les outils suivants aient encore des pages à mesurer.
 [ -s "$DOSSIER_AUDIT/urls_html.txt" ] && mv -f "$DOSSIER_AUDIT/urls_html.txt" "$SORTIE/urls_html.precedent.txt"
 rm -f "$DOSSIER_AUDIT/urls_html.txt" "$DOSSIER_AUDIT/urls_html_advertools.txt"
-"$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
+# Reprise par bin/tout (KIT_SEO_REPRISE) : l'exploration est refaite en entier ; si elle reste incomplète,
+# les pages de la liste précédente qu'elle n'obtient pas (refusées, non atteintes) y restent
+# (seo_advertools, KIT_SEO_PRECEDENTES)
+KIT_SEO_PRECEDENTES="${KIT_SEO_REPRISE:+$SORTIE/urls_html.precedent.txt}" "$PYTHON" -m seo_advertools "$SITE_URL" "$SORTIE" "${OPTS[--max]:-2000}"
 code=$?
+# Attentes demandées par le serveur (Retry-After, lib/scrapy_attente.py), relevées dans les statistiques de Scrapy
+somme() {
+  [ -f "$SORTIE/scrapy.log" ] || { echo 0; return; }
+  awk -v cle="'kit/$1':" '$1 == cle { gsub(/[^0-9]/, "", $2); s += $2 } END { print s + 0 }' "$SORTIE/scrapy.log"
+}
+attentes="$(somme attentes)"
+if [ "${attentes:-0}" -gt 0 ]; then
+  secondes="$(somme attente_s)"
+  if [ "$secondes" -lt 60 ]; then duree="$secondes s"; else duree="$((secondes / 60)) min"; fi
+  journal "le serveur a demandé d'attendre (Retry-After) : exploration suspendue $attentes fois, $duree en tout"
+fi
+[ -f "$SORTIE/.renonce" ] && journal "attention : refus persistants malgré les attentes : exploration arrêtée, pages non obtenues à reprendre plus tard"
 if [ -s "$SORTIE/urls_html.precedent.txt" ]; then
   if [ -s "$DOSSIER_AUDIT/urls_html.txt" ]; then rm -f "$SORTIE/urls_html.precedent.txt"
   else mv -f "$SORTIE/urls_html.precedent.txt" "$DOSSIER_AUDIT/urls_html.txt"; journal "aucune page trouvée : liste de pages de l'exploration précédente gardée"; fi

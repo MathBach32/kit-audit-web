@@ -80,9 +80,18 @@ CAUSES = [
      "passagere": False, "poids": 4,
      "explication": "La clé de l'API manque dans ~/.config/audit-kit/secrets.env, ou Google la refuse.",
      "remede": "Renseigner PSI_API_KEY (droits 600) et vérifier dans Google Cloud que l'API PageSpeed Insights est activée."},
+    {"id": "non_html", "libelle": "Adresse qui n'est pas une page HTML",
+     "motifs": [r"NOT_HTML", r"pas au format HTML", r"is not HTML"], "passagere": False, "poids": 5,
+     "explication": "Lighthouse ne mesure que des pages HTML : l'adresse renvoie un autre type de contenu (fichier "
+                    "Markdown ou texte, comme l'agents.md que Shopify déclare dans un sitemap pour les agents d'IA). "
+                    "Une simple reprise échouera de la même façon.",
+     "remede": "Si c'est un fichier (.md, .txt…), le retirer du pages.txt de l'outil puis reprendre ; le kit écarte "
+               "désormais ces adresses de lui-même. Si c'est une vraie page, son serveur la sert avec un mauvais "
+               "type (en-tête Content-Type) : constat à remonter au client."},
     {"id": "psi_chargement", "libelle": "Google n'a pas pu charger la page",
      "motifs": [r"FAILED_DOCUMENT_REQUEST", r"ERRORED_DOCUMENT_REQUEST", r"Lighthouse returned error", r"NO_FCP",
                 r"unable to reliably load"],
+     "exclure": r"NOT_HTML|pas au format HTML|is not HTML",   # contenu qui n'est pas une page : cause non_html
      "passagere": True, "poids": 2,
      "explication": "Les serveurs de Google n'ont pas obtenu la page : site lent, page en erreur, ou pare-feu qui bloque "
                     "les adresses de Google.",
@@ -191,7 +200,7 @@ def sources(d, outil):
     except OSError:
         debut = ""
     yield "journal.txt", section_journal(d, outil)
-    for f in sorted(o.glob("*.log")) + sorted(o.glob("journal.txt")) + sorted(o.glob("complements/*/journal.txt"))[-1:]:
+    for f in sorted(o.glob("*.log")) + sorted(o.glob("journal.txt")) + sorted(o.glob("complements/*/journal.txt"), key=lambda f: f.stat().st_mtime)[-1:]:
         yield str(f.relative_to(d)), depuis_reprise(lire(f))
     for f in sorted(o.glob("*.erreur.txt"))[:20]:
         yield str(f.relative_to(d)), lire(f, 40)
