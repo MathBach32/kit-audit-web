@@ -10,9 +10,12 @@ pour 20 pages servies en 46 minutes, le 12/12/2026). Ici, au premier refus, tout
 s'arrête le temps demandé, puis la page refusée est redemandée. Si le serveur refuse encore juste
 après une attente complète, l'attente suivante double (plafond KIT_ATTENTE_MAX).
 
-Une page refusée KIT_REFUS_MAX fois alors que les autres passent (page bloquée à part) est laissée
-de côté, à reprendre. L'exploration s'arrête (renoncement), après KIT_REFUS_MAX refus d'affilée malgré
-les attentes (blocage durable) ou quand le total des attentes atteint KIT_ATTENTE_TOTALE secondes : les
+Une page refusée KIT_REFUS_MAX fois (page bloquée à part) est laissée de côté, à reprendre, et
+l'exploration continue. Elle s'arrête (renoncement) après plus de KIT_REFUS_MAX refus d'affilée malgré les
+attentes, portant sur au moins deux pages, la dernière refusée encore après une attente (blocage durable
+du site : une seule page redemandée en boucle ne suffit pas, le 13/12/2026 elle arrêtait toute
+l'exploration et la passe sitemap ; un refus isolé de la page suivante non plus), ou quand le total
+des attentes atteint KIT_ATTENTE_TOTALE secondes : les
 requêtes encore en file sont abandonnées sans partir, et les passes suivantes (autres processus Scrapy,
 même dossier) n'envoient rien, grâce à la marque KIT_MARQUE_RENONCE. Continuer au rythme normal ne
 ferait qu'accumuler les refus d'un serveur qui bloque. Les pages non obtenues restent « à reprendre ».
@@ -44,6 +47,7 @@ class AttenteRetryAfter:
         self.attente_defaut = float(attente_defaut)
         self.reprise_a = 0.0       # heure (monotone) avant laquelle aucune requête ne part
         self.successifs = 0        # refus d'affilée de requêtes parties après la dernière attente
+        self.serie = set()         # pages refusées pendant cette série de refus
         self.cumul = 0.0           # secondes d'attente demandées en tout
         self.marque = marque      # fichier posé au renoncement, lu par les passes suivantes
         self.renonce = bool(marque) and os.path.exists(marque)
@@ -105,6 +109,7 @@ class AttenteRetryAfter:
             # ne refuse plus (une réponse à une requête partie avant ne dit rien de l'attente)
             if envoi >= self.reprise_a:
                 self.successifs = 0
+                self.serie.clear()
             return response
         valeur = response.headers.get(b"Retry-After")
         demandee = attente_demandee({"Retry-After": valeur.decode("latin-1") if valeur else ""}, maxi=int(self.attente_max))
@@ -118,7 +123,8 @@ class AttenteRetryAfter:
         tentatives = request.meta.get("kit_attentes", 0)
         if not en_route:
             self.successifs += 1
-            if self.successifs > self.refus_max or self.cumul >= self.attente_totale:
+            self.serie.add(request.url)
+            if (self.successifs > self.refus_max and len(self.serie) > 1 and tentatives >= 1) or self.cumul >= self.attente_totale:
                 self.renonce = True
                 logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
                                "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)

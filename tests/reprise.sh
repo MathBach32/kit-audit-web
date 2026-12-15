@@ -7,8 +7,8 @@
 # (KIT_TEMOIN_REFUS, tests/serveur_temoin.py). Vérifie que :
 #   1. un blocage qui se lève est rattrapé par la reprise automatique de bin/tout, qui ne refait que
 #      la page manquante ;
-#   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète » ; l'audit ralentit et
-#      retient son allure pour le site ; le diagnostic désigne le blocage ;
+#   2. une page bloquée est sautée, pas mesurée, et laissée « incomplète », sans arrêter l'exploration ;
+#      l'audit ralentit et retient son allure pour le site ; le diagnostic désigne le blocage ;
 #   2b. une page seule en erreur (503) alors que le site répond est sautée sans ralentir l'audit, et le
 #      diagnostic l'attribue à la page, pas au pare-feu ;
 #   3. un site entièrement bloqué fait échouer les outils sans mesurer de page d'erreur ;
@@ -21,8 +21,11 @@
 #      relevé a échoué reste à reprendre.
 #   7. l'exploration respecte Retry-After : elle suspend tout le temps demandé, sans rafale, et obtient
 #      la page refusée ; une adresse « …/* » vaut l'accueil et bin/tout réécrit site.txt ;
-#   8. une exploration reprise mais bloquée garde dans urls_html.txt les pages déjà connues ;
-#   9. face à des refus persistants, l'exploration renonce et s'arrête au lieu d'enchaîner les refus.
+#   8. une exploration reprise mais bloquée garde les pages obtenues par l'exploration précédente
+#      (analyse, urls_html.txt), même après deux reprises bloquées ; hors reprise, elle fait foi ;
+#   9. face à des refus persistants, l'exploration renonce et s'arrête au lieu d'enchaîner les refus ;
+#  10. après un tel arrêt, les pages connues jamais demandées comptent parmi les manquantes, et une
+#      reprise aussi bloquée laisse le même ensemble de pages manquantes.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -68,6 +71,8 @@ for outil in seo lighthouse captures; do
   case "$outil:$e" in seo:"incomplet 1"|lighthouse:"incomplet 2"|captures:"incomplet 2") ok "page bloquée : $outil $e" ;;
     *) ko "page bloquée : $outil « $e » (attendu incomplet, la seule page contact.html)" ;; esac
 done
+! grep -q "exploration arrêtée" "$T/b1.log" && ok "page bloquée : une seule page refusée en boucle n'arrête pas l'exploration" \
+  || ko "page bloquée : exploration arrêtée pour la seule contact.html ($T/b1.log)"
 grep -q "ERR contact.html mobile : page refusée" "$T/b1.log" && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
   && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
 grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
@@ -197,24 +202,48 @@ PY
 s="$("$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["site"])' "$E/seo/resume.json" 2> /dev/null)"
 [ "$s" = "$URL" ] && ! grep -q '/\*' "$E/seo/pages.csv" && ok "exploration partie de l'accueil, pas d'une adresse « /* »" \
   || ko "exploration partie de « $s » ($E/seo/pages.csv)"
+[ ! -e "$E/seo/non_demandees.txt" ] && [ ! -e "$E/seo/crawl_precedent.jsonl" ] && ok "exploration complète : ni pages jamais demandées ni lignes reprises" \
+  || ko "exploration complète : non_demandees.txt ou crawl_precedent.jsonl présent ($E/seo)"
 
-# 8. Exploration reprise mais bloquée : une page déjà connue (contact.html), refusée cette fois, reste dans
-#    urls_html.txt pour les outils suivants ; hors reprise, elle en sort comme avant
+# Pages manquantes de seo selon le bilan, une par ligne (adresse, sans la raison), et leur total attendu
+manquantes() { PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import sys; from bilan import examiner; from pathlib import Path
+print("\n".join(sorted(m.rsplit(" (", 1)[0] for m in examiner(Path(sys.argv[1]), "seo")[0])))' "$1"; }
+total_seo() { PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import sys; from bilan import examiner; from pathlib import Path
+print(examiner(Path(sys.argv[1]), "seo")[1])' "$1"; }
+statut_page() { "$PYTHON" -c 'import csv, sys
+print(next((r["statut"] for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")) if r["url"] == sys.argv[2]), "absente"))' "$E/seo/pages.csv" "$URL$1"; }
+
+# 8. Exploration reprise mais bloquée : contact.html, obtenue par l'exploration précédente (7) et refusée cette
+#    fois, garde sa ligne d'alors (« obtenue avant » vaut obtenue) : analysée, dans urls_html.txt pour les
+#    outils suivants, seo complet. Ces lignes survivent à une deuxième reprise bloquée. Hors reprise,
+#    l'exploration fait foi : la page refusée sort de la liste. bin/tout --reprendre reprend alors seo.
 echo "/contact.html" > "$T/refus.txt"
 export KIT_SEO_REFUS_MAX=2
-dans_liste() { grep -qx "${URL}contact.html" "$E/urls_html.txt"; }
+dans_liste() { grep -qx "${URL}${1:-contact.html}" "$E/urls_html.txt"; }
 rm -f "$T/e/allure.txt" "$E/.allure"
 KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e2.log" 2>&1
-e="$(PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import sys; from bilan import examiner; from pathlib import Path; print(len(examiner(Path(sys.argv[1]), "seo")[0]))' "$E")"
-[ "$e" = 1 ] && dans_liste && ok "liste gardée : page refusée à la reprise de l'exploration encore dans urls_html.txt" \
-  || ko "liste gardée : $e page(s) refusée(s), contact.html $(dans_liste && echo présente || echo absente) ($T/e2.log)"
+e="$(manquantes "$E" | grep -c .)"; s="$(statut_page contact.html)"
+[ "$e" = 0 ] && dans_liste && [ "$s" = 200 ] && grep -q "reprise incomplète : 1 page(s) obtenue(s) par l'exploration précédente" "$T/e2.log" \
+  && ok "reprise bloquée : contact.html, refusée cette fois, gardée telle qu'obtenue avant (analyse, urls_html.txt, seo complet)" \
+  || ko "reprise bloquée : $e page(s) manquante(s), contact.html en « $s », $(dans_liste && echo dans || echo hors) la liste ($T/e2.log)"
+[ -s "$E/seo/crawl_precedent.jsonl" ] && [ ! -e "$E/.seo-precedent" ] && ok "reprise bloquée : lignes gardées recopiées, exploration mise de côté retirée" \
+  || ko "reprise bloquée : crawl_precedent.jsonl absent ou .seo-precedent resté ($E)"
 rm -f "$T/e/allure.txt" "$E/.allure"
-"$RACINE/bin/tout" "$URL" --reprendre --dossier "$E" > "$T/e3.log" 2>&1
-grep -q "=== seo" "$T/e3.log" && dans_liste && ok "liste gardée : bin/tout --reprendre garde aussi la page refusée" \
-  || ko "liste gardée : bin/tout --reprendre a retiré contact.html ou n'a pas repris l'exploration ($T/e3.log)"
+KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e2b.log" 2>&1
+s="$(statut_page contact.html)"
+[ "$s" = 200 ] && dans_liste && ok "deux reprises bloquées de suite : contact.html toujours gardée" \
+  || ko "deux reprises bloquées de suite : contact.html en « $s » ($T/e2b.log)"
 rm -f "$T/e/allure.txt" "$E/.allure"
 "$RACINE/bin/seo" "$URL" --dossier "$E" > "$T/e4.log" 2>&1
 dans_liste && ko "liste gardée : contact.html encore là hors reprise" || ok "liste gardée : hors reprise, la page refusée sort de la liste"
+# seo incomplet (contact.html refusée) : bin/tout --reprendre le reprend ; cgu.html, obtenue à l'instant puis
+# refusée à son tour, garde sa ligne (la reprise passe bien KIT_SEO_REPRISE), contact.html est retrouvée
+echo "/cgu.html" > "$T/refus.txt"
+rm -f "$T/e/allure.txt" "$E/.allure"
+"$RACINE/bin/tout" "$URL" --reprendre --dossier "$E" > "$T/e3.log" 2>&1
+grep -q "=== seo" "$T/e3.log" && dans_liste && dans_liste cgu.html && [ "$(statut_page cgu.html)" = 200 ] \
+  && ok "bin/tout --reprendre : exploration reprise, page refusée cette fois gardée, page retrouvée ajoutée" \
+  || ko "bin/tout --reprendre : seo non repris ou pages perdues ($T/e3.log)"
 
 # 9. Refus persistants sur tout le site sauf l'accueil (KIT_SEO_REFUS_MAX=2) : l'exploration renonce et
 #    s'arrête aussitôt. Ni le reste de la file ni la passe sitemap (orpheline.html, que seul le sitemap
@@ -232,14 +261,39 @@ pages = [(chemin, c) for h, m, chemin, c in toutes if float(h) >= float(sys.argv
          and chemin not in ("/", "/robots.txt", "/sitemap.xml")]
 refus = sum(c == "429" for _, c in pages)
 sitemap = [chemin for chemin, _ in pages if chemin.startswith("/orpheline")]
-# au plus trois tours de requêtes simultanées (4 à l'allure normale) : deux attentes, puis le renoncement
-ok = refus <= 12 and not sitemap
-print(f"{'OK' if ok else 'ÉCHEC':<10} refus persistants : {refus} refus en tout (12 au plus), passe sitemap "
+# au plus cinq tours de requêtes simultanées (4 à l'allure normale) : la première page refusée est laissée
+# de côté après deux attentes, puis l'exploration renonce quand une deuxième page est refusée encore après une attente
+ok = refus <= 20 and not sitemap
+print(f"{'OK' if ok else 'ÉCHEC':<10} refus persistants : {refus} refus en tout (20 au plus), passe sitemap "
       + ("non lancée" if not sitemap else f"lancée quand même ({', '.join(sitemap)})"))
 sys.exit(0 if ok else 1)
 PY
 grep -qx "${URL}cgu.html" "$E/urls_html.txt" && ok "refus persistants : pages déjà connues gardées dans urls_html.txt" \
   || ko "refus persistants : cgu.html sortie de urls_html.txt"
+
+# 10. Même blocage, dossier neuf, hors reprise : seul l'accueil est obtenu. Les pages connues jamais demandées
+#     (liens de l'accueil, sitemap : orpheline.html) comptent parmi les manquantes, et dans le total ; ni
+#     agents.md (pas une page) ni une page déjà refusée ne sont comptées deux fois. Une reprise aussi
+#     bloquée laisse le même ensemble de pages manquantes, l'accueil restant obtenu.
+F="$T/f/2026-01-01"
+"$RACINE/bin/seo" "$URL" --dossier "$F" > "$T/f1.log" 2>&1
+avant="$(manquantes "$F")"
+pages="$("$PYTHON" -c 'import csv, sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1], encoding="utf-8"))))' "$F/seo/pages.csv")"
+jamais="$(grep -c . "$F/seo/non_demandees.txt" 2> /dev/null)"
+grep -qx "${URL}orpheline.html" <<< "$avant" && grep -q "orpheline.html (jamais demandée" <<< "$(PYTHONPATH="$RACINE/lib" "$PYTHON" -c 'import sys; from bilan import examiner; from pathlib import Path
+print("\n".join(examiner(Path(sys.argv[1]), "seo")[0]))' "$F")" \
+  && ok "arrêt : orpheline.html, que seul le sitemap déclare, comptée « jamais demandée »" \
+  || ko "arrêt : orpheline.html absente des pages manquantes ($T/f1.log)"
+[ "${jamais:-0}" -gt 0 ] && [ "$(total_seo "$F")" = "$((pages + jamais))" ] && [ "$(grep -c . <<< "$avant")" = "$(sort -u <<< "$avant" | grep -c .)" ] \
+  && ! grep -q "agents.md" <<< "$avant" && grep -q "$jamais page(s) connue(s) jamais demandée(s)" "$T/f1.log" \
+  && ok "arrêt : $jamais page(s) jamais demandée(s) comptées une fois, total de $((pages + jamais)) pages, annoncées au journal" \
+  || ko "arrêt : $jamais jamais demandée(s), total $(total_seo "$F") pour $pages ligne(s) de pages.csv ($T/f1.log)"
+rm -f "$T/f/allure.txt" "$F/.allure"
+KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$F" > "$T/f2.log" 2>&1
+apres="$(manquantes "$F")"
+[ -n "$avant" ] && [ "$avant" = "$apres" ] && ! grep -qx "$URL" <<< "$apres" \
+  && ok "reprise aussi bloquée : même ensemble de $(grep -c . <<< "$apres") pages manquantes, l'accueil toujours obtenu" \
+  || ko "reprise aussi bloquée : pages manquantes changées ($(diff <(echo "$avant") <(echo "$apres") | grep -c '^[<>]') écart(s), $T/f2.log)"
 rm -f "$T/refus.txt"
 unset KIT_SEO_REFUS_MAX
 

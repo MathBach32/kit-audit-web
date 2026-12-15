@@ -18,12 +18,22 @@ viewport, Open Graph, données structurées (JSON-LD, microdonnées, RDFa) et re
 Les résultats ne dépendent pas de l'ordre d'arrivée des pages : deux explorations d'un site inchangé
 donnent les mêmes fichiers, aux temps de réponse près (et donc au constat « réponse lente »).
 
-Sorties dans DOSSIER : crawl*.jsonl (une par passe), robots.csv, sitemap.csv, redirections.csv,
+Reprise (bin/seo, KIT_SEO_PRECEDENT : dossier de l'exploration précédente, mis de côté) : l'exploration
+est refaite en entier. Si elle reste incomplète, une adresse qu'elle n'obtient pas garde la ligne de
+l'exploration précédente : la page obtenue alors, sinon son refus. Ces lignes sont recopiées dans
+crawl_precedent.jsonl, relu par la reprise suivante. Une exploration complète fait foi.
+
+Quand l'exploration s'arrête sur des refus persistants (.renonce, lib/scrapy_attente.py), ou après une
+fusion, les pages connues jamais demandées (sitemap, liens des pages obtenues, redirections) vont dans
+non_demandees.txt : le bilan les compte parmi les pages manquantes.
+
+Sorties dans DOSSIER : crawl*.jsonl (une par passe, et crawl_precedent.jsonl en reprise), robots.csv, sitemap.csv, redirections.csv,
 pages.csv (une ligne par page), semantique.csv (balisage de chaque page en 200 et champs manquants),
 liens.csv (liens internes), problemes.csv (une ligne par constat), resume.json ; et ../urls_html.txt : pages HTML en 200, l'accueil d'abord puis par profondeur,
 liste réutilisée par les autres commandes du kit.
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -37,6 +47,7 @@ from pathlib import Path
 import advertools as adv
 import numpy as np
 import pandas as pd
+from protego import Protego
 from w3lib.url import canonicalize_url
 
 from entetes_resume import SECURITE
@@ -44,6 +55,9 @@ from kit import UA, est_page, largeur_px, lire_catalogue, lire_liste, meme_site,
 
 RACINE = Path(__file__).resolve().parents[1]
 RENONCE = ".renonce"             # marque posée par lib/scrapy_attente.py quand l'exploration s'arrête
+PRECEDENT = "crawl_precedent.jsonl"   # lignes gardées de l'exploration précédente (reprise)
+NON_DEMANDEES = "non_demandees.txt"   # pages connues jamais demandées, l'exploration s'étant arrêtée
+REFUS = (0, 429, 503)            # codes d'une page refusée ou sans réponse (0 : erreur réseau)
 SEP = "@@"
 TITRE = (30, 65)                 # caractères
 TITRE_PX = 561                   # largeur affichée par Google (Arial 20 px)
@@ -289,6 +303,85 @@ def canonique_de(ligne):
     return c
 
 
+def refusee(statut):
+    """Page refusée ou sans réponse (statut absent : erreur réseau)."""
+    return entier(statut) in REFUS
+
+
+def source_de(fichier):
+    """Passe d'origine des lignes d'un fichier crawl*.jsonl sans colonne source : les passes de redirection
+    portent la leur dans leur nom (crawl_sitemap_redirections_N)."""
+    return "sitemap" if "sitemap" in fichier.name else "liens"
+
+
+def lire_precedent(dossier):
+    """(lignes, adresses jamais demandées) de l'exploration précédente mise de côté par bin/seo : tous ses
+    crawl*.jsonl, sous-dossiers compris (reprise interrompue), chacun avec sa source. Les fichiers les plus
+    récents d'abord : entre deux lignes obtenues d'une même adresse, fusionner garde la plus fraîche."""
+    if not dossier or not Path(dossier).is_dir():
+        return pd.DataFrame(), []
+    cadres = []
+    for f in sorted(Path(dossier).rglob("crawl*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True):
+        # ligne coupée par une interruption : écartée seule, les lignes entières du fichier restent
+        entieres = []
+        for ligne in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                json.loads(ligne)
+                entieres.append(ligne)
+            except ValueError:
+                continue
+        try:
+            c = pd.read_json(io.StringIO("\n".join(entieres)), lines=True) if entieres else pd.DataFrame()
+        except ValueError:
+            continue
+        if c.empty or "url" not in c:
+            continue
+        cadres.append(c.assign(**({} if "status" in c else {"status": np.nan}),
+                               **({} if "source" in c else {"source": source_de(f)})))
+    lignes = pd.concat(cadres, ignore_index=True) if cadres else pd.DataFrame()
+    if not lignes.empty:
+        lignes["url_n"] = lignes["url"].map(normaliser)
+    jamais = [normaliser(u) for f in sorted(Path(dossier).rglob(NON_DEMANDEES)) for u in lire_liste(f)]
+    return lignes, jamais
+
+
+def fusionner(nouvelles, anciennes):
+    """Une ligne par adresse : obtenue cette fois, sinon obtenue lors de l'exploration précédente, sinon
+    refusée (cette fois, sinon avant). (lignes fusionnées, lignes reprises de l'exploration précédente)."""
+    def partager(df, ancienne):
+        r = df["status"].map(refusee)
+        return df[~r].assign(_ancienne=ancienne), df[r].assign(_ancienne=ancienne)
+    n_ok, n_ko = partager(nouvelles, False)
+    a_ok, a_ko = partager(anciennes, True)
+    tout = pd.concat([n_ok, a_ok, n_ko, a_ko], ignore_index=True).drop_duplicates("url_n")
+    return tout.drop(columns="_ancienne"), tout[tout["_ancienne"]].drop(columns="_ancienne")
+
+
+def robots_autorise(d):
+    """Fonction url → autorisée par robots.txt (relevé robots.csv, règles telles que Scrapy les applique)."""
+    try:
+        r = pd.read_csv(d / "robots.csv")
+        texte = "\n".join(f"{a}: {'' if pd.isna(b) else b}" for a, b in zip(r["directive"], r["content"])
+                          if str(a).lower() != "comment")
+    except (OSError, ValueError, KeyError, pd.errors.EmptyDataError):
+        return lambda u: True
+    regles = Protego.parse(texte)
+    return lambda u: regles.can_fetch(u, UA)
+
+
+def jamais_demandees(df, redirige, autres, depart, exclue, autorise, budget):
+    """Pages connues qu'aucune ligne n'atteste : liens des pages obtenues, destinations des redirections et
+    des meta refresh, autres adresses (sitemap…), avec les filtres d'une passe (même site, page, exclusions,
+    robots.txt) et dans la limite du budget de pages."""
+    candidats = list(autres) + list(redirige.values())
+    for code, un, liens, refresh in zip(df["status"], df["url_n"], colonne(df, "links_url"), colonne(df, "meta_refresh")):
+        if entier(code) == 200:
+            candidats += [normaliser(x) for x in morceaux(liens)] + [cible_refresh(premier(refresh), un)]
+    connues = set(df["url_n"]) | set(redirige)
+    return [u for u in dict.fromkeys(candidats)
+            if u and u not in connues and meme_site(u, depart) and est_page(u) and not exclue.search(u) and autorise(u)][:budget]
+
+
 def principal(url, dossier, max_pages=2000):
     d = Path(dossier)
     d.mkdir(parents=True, exist_ok=True)
@@ -362,18 +455,57 @@ def principal(url, dossier, max_pages=2000):
                     a_voir.append(cible_refresh(premier(m), un))
             a_voir += [normaliser(x) for c in issues for v in colonne(c, "links_url") for x in morceaux(v)]
             a_voir = [u for u in dict.fromkeys(a_voir) if meme_site(u, depart) and est_page(u)]
-            if not passe(a_voir, f"crawl_redirections_{len(issues) + 1}", source, False):
+            if not passe(a_voir, f"crawl_{source}_redirections_{len(issues) + 1}", source, False):  # source relue par lire_precedent
                 return
             issues.append(cadres[-1])
 
     suivre_redirections("liens")
     passe(urls_sitemap, "crawl_sitemap", "sitemap", False)
     suivre_redirections("sitemap")  # redirections rencontrées dans la passe sitemap
-    # triées par adresse : la suite (constats, ordre de urls_html.txt) ne dépend plus de l'ordre d'arrivée
-    df = pd.concat(cadres, ignore_index=True).drop_duplicates("url_n").sort_values("url_n", kind="stable").reset_index(drop=True)
+    nouvelles = pd.concat(cadres, ignore_index=True).drop_duplicates("url_n")
+    renonce = (d / RENONCE).exists()
     resume["plafond_atteint"] = sum(len(c) for c in cadres) >= max_pages or bool(non_explorees)
     if non_explorees.get("sitemap"):
         resume["sitemap_non_explorees"] = non_explorees["sitemap"]
+    if renonce:
+        resume["exploration_arretee"] = True
+    # jugée sur les seules lignes de cette exploration, avant toute fusion
+    incomplete = resume["plafond_atteint"] or renonce or bool(nouvelles["status"].map(refusee).any())
+    resume["refus_429"] = int((nouvelles["status"].map(entier) == 429).sum())   # bin/seo : ralentir l'allure
+
+    # Reprise d'une exploration restée incomplète : les lignes de l'exploration précédente complètent celle-ci,
+    # pour qu'une reprise bloquée ne remplace pas des pages déjà analysées par leur refus (le 13/12/2026,
+    # 38 pages étaient tombées à 9). Recopiées dans crawl_precedent.jsonl, elles survivent à la reprise suivante.
+    anciennes, jamais_avant = lire_precedent(os.environ.get("KIT_SEO_PRECEDENT"))
+    df = nouvelles
+    fusion = incomplete and not anciennes.empty
+    if fusion:
+        df, reprises = fusionner(nouvelles, anciennes)
+        if not reprises.empty:
+            reprises.to_json(d / PRECEDENT, orient="records", lines=True, force_ascii=False, date_format="iso")
+            for un, code, cible in zip(reprises["url_n"], reprises["status"], colonne(reprises, "resp_headers_Location")):
+                if 300 <= entier(code) < 400 and isinstance(cible, str) and cible:
+                    redirige.setdefault(un, normaliser(urllib.parse.urljoin(un, cible)))
+            obtenues_avant = int((~reprises["status"].map(refusee)).sum())
+            if obtenues_avant:
+                resume["pages_reprises"] = obtenues_avant
+                print(f"reprise : {obtenues_avant} adresse(s) obtenue(s) par l'exploration précédente, pas cette fois, gardée(s)")
+    else:
+        jamais_avant = []
+    # triées par adresse : la suite (constats, ordre de urls_html.txt) ne dépend plus de l'ordre d'arrivée
+    df = df.sort_values("url_n", kind="stable").reset_index(drop=True)
+    # Exploration arrêtée par des refus persistants : les pages connues jamais demandées sont comptées
+    # (bilan), sans quoi l'audit paraîtrait presque complet (le 13/12/2026 : « 1 page sur 10 manquante »,
+    # pour 254 adresses dans le sitemap). De même après une fusion : une page reprise de l'exploration
+    # précédente (refusée cette fois) n'a pas fait suivre ses liens, et les pages alors jamais demandées
+    # le restent tant qu'aucune exploration ne les obtient.
+    if renonce or fusion:
+        jamais = jamais_demandees(df, redirige, [*urls_sitemap, *jamais_avant], depart, exclue, robots_autorise(d),
+                                  max(max_pages - len(df), 0))
+        (d / NON_DEMANDEES).write_text("".join(u + "\n" for u in jamais), encoding="utf-8")
+        resume["pages_non_demandees"] = len(jamais)
+        if jamais or renonce:
+            print(f"exploration {'arrêtée' if renonce else 'incomplète'} : {len(jamais)} page(s) connue(s) jamais demandée(s)")
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
@@ -479,8 +611,9 @@ def principal(url, dossier, max_pages=2000):
         if not canonique and not noindex:
             ajouter(u, "canonique-absente")
         elif canonique_ailleurs:
-            if canonique_n not in statuts and meme_site(canonique_n, depart):
-                # cible jamais téléchargée (aucun lien) : son code et sa redirection éventuelle
+            if canonique_n not in statuts and meme_site(canonique_n, depart) and not renonce:
+                # cible jamais téléchargée (aucun lien) : son code et sa redirection éventuelle ; rien
+                # n'est demandé au site qui vient d'opposer des refus persistants
                 code_c, finale_c, _, _ = recuperer(canonique_n, methode="HEAD")
                 if code_c in (403, 405, 501):  # HEAD refusé : redemander en GET
                     code_c, finale_c, _, _ = recuperer(canonique_n)
@@ -648,10 +781,7 @@ def principal(url, dossier, max_pages=2000):
     # suivants des pages déjà connues (le 12/12/2026, 204 pages étaient tombées à 37). Une exploration
     # complète fait foi : une page qu'elle n'atteint plus a quitté le site.
     precedentes = Path(os.environ.get("KIT_SEO_PRECEDENTES") or "/nonexistent")
-    sans_reponse = (0, 429, 503)
-    if (d / RENONCE).exists():
-        resume["exploration_arretee"] = True
-    incomplete = resume["plafond_atteint"] or (d / RENONCE).exists() or any(p["statut"] in sans_reponse for p in pages)
+    sans_reponse = REFUS
     if precedentes.is_file() and incomplete:
         connues = {normaliser(u) for u in en_200}
         obtenues = {normaliser(p["url"]) for p in pages if p["statut"] not in sans_reponse} | set(redirige)
