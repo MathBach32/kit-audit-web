@@ -389,3 +389,11 @@ conditions de la licence, notamment :
 
 Le fichier `seonaut/Dockerfile.croise` est adapté de SEOnaut (licence MIT) : voir
 [`LICENCES-TIERCES.md`](LICENCES-TIERCES.md), qui liste aussi les licences des outils appelés.
+
+## Où vit ce dépôt
+
+Sur le GitLab du VPS, joignable par le tailnet seulement :
+`https://gitlab.tail12ff9b.ts.net/MathBach32/kit-audit-web` (`origin`). GitHub n'en garde qu'un miroir, que GitLab
+pousse seul : ne jamais y pousser ni y ouvrir de PR.
+
+Bascule faite le 17/12/2026 à 17 h 11, miroir n° 29.
