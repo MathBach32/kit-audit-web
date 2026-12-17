@@ -269,13 +269,39 @@ class Synthese:
             self.voyant("Référencement", couleur, f"{majeurs} constat(s) majeur(s) (erreurs, titres absents ou en double, "
                                                   f"H1 absents, descriptions absentes) pour {n} pages.")
             return
+        # Pages non obtenues (seo_advertools : refusées au robot, sans réponse) et pages connues jamais demandées
+        # (exploration arrêtée ou incomplète) : ni analysées ni jugées ; ratios et voyant ne portent que sur les
+        # pages obtenues. Un audit antérieur à pages_obtenues garde le calcul d'alors.
+        trouvees = n
+        refusees = trouvees - seo.get("pages_obtenues", trouvees)
+        jamais = seo.get("pages_non_demandees", 0) if "pages_obtenues" in seo else 0
+        n, connues, manquent = trouvees - refusees, trouvees + jamais, refusees + jamais
+        signature = (" Le site demande aux robots une signature (Web Bot Auth) : sans elle, son limiteur de robots "
+                     "leur refuse ces pages." if seo.get("signature_robots_demandee") else "")
+        if not n:
+            texte = (f"Aucune page analysée : {refusees} page(s) refusée(s) au robot d'exploration ou sans réponse"
+                     + (f", {jamais} jamais demandée(s)" if jamais else "") + ".")
+            self.section("Référencement naturel", f"<p>{t(texte)}{t(signature)}</p>")
+            self.chiffres.insert(0, (str(trouvees), "pages HTML trouvées"))
+            self.voyant("Référencement", "gris", texte)
+            return
         codes = ", ".join(f"{k} × {v}" for k, v in sorted(seo["codes"].items()))
-        parties = [f"<p>{n} pages HTML analysées : {seo['pages_explorees']} atteintes en suivant les liens depuis l'accueil"
+        parties = [f"<p>{trouvees} pages HTML {'trouvées' if manquent else 'analysées'} : {seo['pages_explorees']} atteintes en suivant les liens depuis l'accueil"
                    + (f", {seo['pages_sitemap_seules']} trouvées seulement par le sitemap" if seo.get("pages_sitemap_seules") else "")
                    + f" ; {seo['pages_indexables']} indexables. Codes de réponse : {codes}"
                    + (f", et {seo['redirections']} adresses redirigées" if seo.get("redirections") else "")
-                   + f". Sitemap : {seo['sitemap']} adresses. Texte médian : {seo['mots_median']} mots ; "
-                   f"profondeur maximale : {seo['profondeur_max']} clics depuis l'accueil.</p>"]
+                   + f". Sitemap : {seo['sitemap']} adresses. Texte médian : {seo['mots_median']} mots"
+                   + ("." if seo.get("maillage_non_evalue") else
+                      f" ; profondeur maximale : {seo['profondeur_max']} clics depuis l'accueil.") + "</p>"]
+        if manquent:
+            detail = [f"{refusees} refusée(s) par le site au robot d'exploration ou restée(s) sans réponse" if refusees else "",
+                      f"{jamais} connue(s) mais jamais demandée(s), l'exploration s'étant arrêtée" if jamais else ""]
+            parties.append(f"<p>{manquent} page(s) n'ont pas été obtenues : {', '.join(x for x in detail if x)}. Elles ne "
+                           "sont pas analysées et ne figurent pas dans les constats ci-dessous, qui portent sur les "
+                           f"{n} pages obtenues.{signature}</p>")
+        if seo.get("maillage_non_evalue"):
+            parties.append("<p>Faute des liens des pages non obtenues, le maillage interne (pages orphelines, profondeur) "
+                           "n'est pas évalué.</p>")
         if seo.get("redirection_depart"):
             parties.append(f'<p class="petit">L\'adresse demandée redirige vers {t(seo["redirection_depart"])} : '
                            "l'exploration part de cette adresse.</p>")
@@ -303,8 +329,13 @@ class Synthese:
         libelles = [e["libelle"].lower() for e, nb in constats if e["gravite"] == "haute"]
         texte = (f"{hautes} page(s) sur {n} avec un constat de gravité haute ({', '.join(libelles)}) ; " if hautes
                  else "Aucun constat de gravité haute ; ") + f"{moyennes} page(s) avec un constat de gravité moyenne."
+        if manquent:
+            texte += f" {manquent} page(s) sur {connues} non obtenues, non analysées."
+            if n < connues / 2:   # trop peu de pages pour un « bon état »
+                couleur = "orange" if couleur == "vert" else couleur
+                texte = f"Évaluation partielle ({n} pages analysées sur {connues} connues). " + texte
         self.section("Référencement naturel", "".join(parties))
-        self.chiffres.insert(0, (str(n), "pages HTML trouvées"))
+        self.chiffres.insert(0, (str(trouvees), "pages HTML trouvées"))
         self.voyant("Référencement", couleur, texte)
 
     # --- Balisage sémantique ----------------------------------------------------------------------

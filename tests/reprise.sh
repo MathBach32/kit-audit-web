@@ -25,7 +25,11 @@
 #      (analyse, urls_html.txt), même après deux reprises bloquées ; hors reprise, elle fait foi ;
 #   9. face à des refus persistants, l'exploration renonce et s'arrête au lieu d'enchaîner les refus ;
 #  10. après un tel arrêt, les pages connues jamais demandées comptent parmi les manquantes, et une
-#      reprise aussi bloquée laisse le même ensemble de pages manquantes.
+#      reprise aussi bloquée laisse le même ensemble de pages manquantes ;
+#  11. les pages refusées ne donnent ni constat d'erreur ni constat de maillage (orphelines, profondeur), la
+#      synthèse ne juge que les pages obtenues, et un refus qui demande une signature de robot (Web Bot Auth,
+#      limiteur de Shopify) a sa propre cause dans le diagnostic ; une page seule refusée (2) suspend aussi le
+#      maillage sans fausser la médiane de texte ; un 503 isolé (2b) reste un constat d'erreur, maillage jugé.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -38,7 +42,7 @@ PORT="$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0
 T="$(mktemp -d "${TMPDIR:-/tmp}/kit-reprise.XXXXXX")"
 URL="http://127.0.0.1:$PORT/"
 : > "$T/refus.txt"
-KIT_TEMOIN_REFUS="$T/refus.txt" KIT_TEMOIN_JOURNAL="$T/requetes.tsv" python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$T/serveur.log" 2>&1 &
+KIT_TEMOIN_REFUS="$T/refus.txt" KIT_TEMOIN_SIGNATURE="$T/signature" KIT_TEMOIN_JOURNAL="$T/requetes.tsv" python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$T/serveur.log" 2>&1 &
 SERVEUR=$!
 trap 'kill "$SERVEUR" 2> /dev/null' EXIT
 for _ in $(seq 50); do curl -sf -o /dev/null "$URL" && break; sleep 0.2; done
@@ -73,6 +77,17 @@ for outil in seo lighthouse captures; do
 done
 ! grep -q "exploration arrêtée" "$T/b1.log" && ok "page bloquée : une seule page refusée en boucle n'arrête pas l'exploration" \
   || ko "page bloquée : exploration arrêtée pour la seule contact.html ($T/b1.log)"
+"$PYTHON" - "$T/b/2026-01-01/seo" <<'PY' || code=1
+import csv, json, statistics, sys
+r = json.load(open(sys.argv[1] + "/resume.json", encoding="utf-8"))
+pages = list(csv.DictReader(open(sys.argv[1] + "/pages.csv", encoding="utf-8")))
+sur_contact = [l["code"] for l in csv.DictReader(open(sys.argv[1] + "/problemes.csv", encoding="utf-8")) if l["url"].endswith("/contact.html")]
+mediane = int(statistics.median(float(p["mots"]) for p in pages if p["statut"] not in ("0", "429")))
+ok = not sur_contact and r.get("maillage_non_evalue") is True and r.get("pages_obtenues") == len(pages) - 1 and r.get("mots_median") == mediane
+print(f"{'OK' if ok else 'ÉCHEC':<10} page bloquée : constats sur contact.html {', '.join(sur_contact) or 'absents'}, maillage non évalué "
+      f"{r.get('maillage_non_evalue')}, {r.get('pages_obtenues')} pages obtenues sur {len(pages)}, texte médian {r.get('mots_median')} (attendu {mediane})")
+sys.exit(0 if ok else 1)
+PY
 grep -q "ERR contact.html mobile : page refusée" "$T/b1.log" && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
   && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
 grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
@@ -85,7 +100,7 @@ grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" 2> /dev/n
 
 # 2b. Page seule en maintenance (503) alors que l'accueil répond : sautée, sans ralentir le site
 echo "/contact.html - 503" > "$T/refus.txt"
-"$RACINE/bin/tout" "$URL" --seulement lighthouse --allure normale --sans-reprise --dossier "$T/c/2026-01-01" > "$T/c.log" 2>&1
+"$RACINE/bin/tout" "$URL" --seulement seo,lighthouse --allure normale --sans-reprise --dossier "$T/c/2026-01-01" > "$T/c.log" 2>&1
 e="$(etat "$T/c/2026-01-01" lighthouse)"
 [ "$e" = "incomplet 2" ] && ok "page en erreur : lighthouse $e" || ko "page en erreur : lighthouse « $e » (attendu incomplet 2)"
 [ "$(cut -f1 "$T/c/allure.txt" 2> /dev/null)" = normale ] && [ ! -e "$T/c/2026-01-01/.allure" ] \
@@ -93,6 +108,9 @@ e="$(etat "$T/c/2026-01-01" lighthouse)"
 grep -q "Pages en erreur alors que le reste du site répond" "$T/c/2026-01-01/diagnostic.md" 2> /dev/null \
   && ! grep -q "| lighthouse | .*Blocage par le pare-feu" "$T/c/2026-01-01/diagnostic.md" \
   && ok "page en erreur : diagnostic propre à la page, pas un blocage" || ko "page en erreur : cause mal désignée ($T/c/2026-01-01/diagnostic.md)"
+grep -q "/contact.html,erreur-5xx," "$T/c/2026-01-01/seo/problemes.csv" 2> /dev/null \
+  && ! grep -q '"maillage_non_evalue"' "$T/c/2026-01-01/seo/resume.json" && grep -q "/orpheline.html,orpheline," "$T/c/2026-01-01/seo/problemes.csv" \
+  && ok "page en erreur : 503 isolé gardé en constat d'erreur, maillage jugé (orphelines)" || ko "page en erreur : constat 503 absent ou maillage suspendu ($T/c.log)"
 
 # 3. Site entièrement bloqué : accessibilité et Unlighthouse en échec, sans mesure d'une page de refus
 echo "*" > "$T/refus.txt"
@@ -276,6 +294,7 @@ grep -qx "${URL}cgu.html" "$E/urls_html.txt" && ok "refus persistants : pages d�
 #     agents.md (pas une page) ni une page déjà refusée ne sont comptées deux fois. Une reprise aussi
 #     bloquée laisse le même ensemble de pages manquantes, l'accueil restant obtenu.
 F="$T/f/2026-01-01"
+touch "$T/signature"   # refus 429 avec Accept-Signature … web-bot-auth (scénario 11)
 "$RACINE/bin/seo" "$URL" --dossier "$F" > "$T/f1.log" 2>&1
 avant="$(manquantes "$F")"
 pages="$("$PYTHON" -c 'import csv, sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1], encoding="utf-8"))))' "$F/seo/pages.csv")"
@@ -288,13 +307,35 @@ print("\n".join(examiner(Path(sys.argv[1]), "seo")[0]))' "$F")" \
   && ! grep -q "agents.md" <<< "$avant" && grep -q "$jamais page(s) connue(s) jamais demandée(s)" "$T/f1.log" \
   && ok "arrêt : $jamais page(s) jamais demandée(s) comptées une fois, total de $((pages + jamais)) pages, annoncées au journal" \
   || ko "arrêt : $jamais jamais demandée(s), total $(total_seo "$F") pour $pages ligne(s) de pages.csv ($T/f1.log)"
+
+# 11. Les pages refusées ne sont ni des pages en erreur ni des orphelines ; la synthèse juge les seules pages
+#     obtenues ; la signature de robot demandée désigne le limiteur de la plateforme, pas le pare-feu.
+"$PYTHON" - "$F/seo" <<'PY' || code=1
+import csv, json, sys
+r = json.load(open(sys.argv[1] + "/resume.json", encoding="utf-8"))
+codes = {l["code"] for l in csv.DictReader(open(sys.argv[1] + "/problemes.csv", encoding="utf-8"))}
+faux = codes & {"erreur-4xx", "erreur-5xx", "sitemap-erreur", "orpheline", "profonde"}
+ok = not faux and r.get("pages_obtenues") == 1 and r.get("maillage_non_evalue") is True and r.get("signature_robots_demandee") is True
+print(f"{'OK' if ok else 'ÉCHEC':<10} pages refusées : constats d'erreur ou de maillage {', '.join(sorted(faux)) or 'absents'}, "
+      f"{r.get('pages_obtenues')} page obtenue sur {r.get('pages_html')}, maillage non évalué {r.get('maillage_non_evalue')}, "
+      f"signature demandée {r.get('signature_robots_demandee')}")
+sys.exit(0 if ok else 1)
+PY
+grep -q "signature de robot" "$T/f1.log" && ok "signature de robot demandée : annoncée au journal" || ko "signature de robot non annoncée ($T/f1.log)"
+PYTHONPATH="$RACINE/lib" "$PYTHON" -m diagnostic ecrire "$F" > "$T/f-diag.log" 2>&1
+grep -q "^| seo | incomplet | .* | Limiteur de robots du site" "$F/diagnostic.md" 2> /dev/null \
+  && ok "diagnostic : limiteur de robots désigné avant le pare-feu" || ko "diagnostic : cause du limiteur absente ($F/diagnostic.md)"
+"$RACINE/bin/synthese" "$URL" --dossier "$F" > "$T/f-synthese.log" 2>&1
+grep -q "n'ont pas été obtenues" "$F/synthese/synthese.html" 2> /dev/null && grep -q "signature (Web Bot Auth)" "$F/synthese/synthese.html" \
+  && ! grep -q "Page en erreur" "$F/synthese/synthese.html" && grep -q "page(s) sur [0-9]* non obtenues" "$F/synthese/synthese.html" \
+  && ok "synthèse : pages refusées signalées à part, aucune « page en erreur »" || ko "synthèse : pages refusées mal présentées ($T/f-synthese.log)"
 rm -f "$T/f/allure.txt" "$F/.allure"
 KIT_SEO_REPRISE=1 "$RACINE/bin/seo" "$URL" --dossier "$F" > "$T/f2.log" 2>&1
 apres="$(manquantes "$F")"
 [ -n "$avant" ] && [ "$avant" = "$apres" ] && ! grep -qx "$URL" <<< "$apres" \
   && ok "reprise aussi bloquée : même ensemble de $(grep -c . <<< "$apres") pages manquantes, l'accueil toujours obtenu" \
   || ko "reprise aussi bloquée : pages manquantes changées ($(diff <(echo "$avant") <(echo "$apres") | grep -c '^[<>]') écart(s), $T/f2.log)"
-rm -f "$T/refus.txt"
+rm -f "$T/refus.txt" "$T/signature"
 unset KIT_SEO_REFUS_MAX
 
 if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$T"; else echo "essais conservés : $T"; fi
