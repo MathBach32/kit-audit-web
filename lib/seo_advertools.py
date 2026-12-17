@@ -506,6 +506,18 @@ def principal(url, dossier, max_pages=2000):
         resume["pages_non_demandees"] = len(jamais)
         if jamais or renonce:
             print(f"exploration {'arrêtée' if renonce else 'incomplète'} : {len(jamais)} page(s) connue(s) jamais demandée(s)")
+    # Pages refusées au robot (429, 503) ou sans réponse : non obtenues, comptées par le bilan parmi les
+    # manquantes, mais pas des constats sur le site ; et sans leurs liens, le maillage (orphelines, profondeur)
+    # n'est pas évaluable. Le 15/12/2026, 220 refus de Shopify comptaient comme « Page en erreur (4xx) » et la
+    # synthèse annonçait « 227 pages sur 264 avec un constat de gravité haute ».
+    refusees = df["status"].map(refusee)
+    maillage_incertain = renonce or bool((refusees & df["url"].map(est_page)).any())   # ressource refusée : sans effet
+    # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature : Shopify, Cloudflare) :
+    # attendre ne suffit pas (resineclat.fr, décembre 2026), cause propre dans le diagnostic (lib/diagnostic.py)
+    signature = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
+    if signature and df.loc[refusees, signature].astype(str).str.contains("web-bot-auth", case=False).any():
+        resume["signature_robots_demandee"] = True
+        print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
@@ -592,6 +604,8 @@ def principal(url, dossier, max_pages=2000):
                 "_texte": premier(l.get("texte_principal")) or texte}
         pages.append(page)
 
+        if refusee(statut):   # refusée au robot ou sans réponse : page non obtenue (bilan), pas un constat
+            continue
         if statut >= 400:
             ajouter(u, "erreur-5xx" if statut >= 500 else "erreur-4xx", f"code {statut}")
             continue
@@ -661,7 +675,9 @@ def principal(url, dossier, max_pages=2000):
             ajouter(u, "liens-redirection", f"{vers_redirection[un]} lien(s)")
         if nombre(l.get("sans_protocole")):
             ajouter(u, "liens-sans-protocole", f"{nombre(l.get('sans_protocole'))} adresse(s)")
-        if un != accueil and not isinstance(page["profondeur"], int):  # aucun chemin de liens depuis l'accueil
+        if maillage_incertain:   # liens des pages refusées inconnus : ni orpheline ni profondeur jugées
+            pass
+        elif un != accueil and not isinstance(page["profondeur"], int):  # aucun chemin de liens depuis l'accueil
             ajouter(u, "orpheline", (f"liée seulement depuis d'autres pages orphelines ({entrants[un]} lien(s))" if entrants.get(un)
                                      else "aucun lien interne") + (", trouvée par le sitemap" if l["source"] == "sitemap" else ""))
         elif isinstance(page["profondeur"], int) and page["profondeur"] > PROFONDEUR_MAX:
@@ -754,7 +770,7 @@ def principal(url, dossier, max_pages=2000):
     for un in urls_sitemap:
         if un in redirige:
             ajouter(un, "sitemap-erreur", f"redirigée ({statuts.get(un, '3xx')}) vers {finale_de(un)}")
-        elif un in statuts and statuts[un] != 200:
+        elif un in statuts and statuts[un] != 200 and not refusee(statuts[un]):
             ajouter(un, "sitemap-erreur", f"code {statuts[un]}")
         elif un in par_n and par_n[un]["statut"] == 200 and not par_n[un]["indexable"]:
             ajouter(un, "sitemap-non-indexable", par_n[un]["raison_non_indexable"])
@@ -802,11 +818,14 @@ def principal(url, dossier, max_pages=2000):
     for pb in problemes:
         pages_par_code[pb["code"]].add(normaliser(pb["url"]))
     profondeurs = [p["profondeur"] for p in pages if isinstance(p["profondeur"], int)]
+    if maillage_incertain:
+        resume["maillage_non_evalue"] = True
     par_gravite = defaultdict(set)
     for pb in problemes:
         par_gravite[pb["gravite"]].add(normaliser(pb["url"]))
     resume.update({
-        "site": depart, "pages_html": len(pages), "pages_explorees": sum(p["source"] == "liens" for p in pages),
+        "site": depart, "pages_html": len(pages), "pages_obtenues": sum(not refusee(p["statut"]) for p in pages),
+        "pages_explorees": sum(p["source"] == "liens" for p in pages),
         "pages_sitemap_seules": sum(p["source"] == "sitemap" for p in pages),
         "pages_indexables": len(indexables), "codes": dict(Counter(str(p["statut"]) for p in pages)),
         "redirections": len(redirige),

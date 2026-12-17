@@ -15,6 +15,8 @@ Pour les tests de blocage et de débit (tests/reprise.sh) :
                               premières requêtes (blocage qui se lève) ; « chemin N CODE » ou
                               « chemin - CODE » : répondre CODE (503 : page en maintenance) au lieu de 429 ;
                               fichier relu à chaque requête
+  KIT_TEMOIN_SIGNATURE=FICHIER  si ce fichier existe, les 429 demandent une signature de robot (en-tête
+                              Accept-Signature … tag="web-bot-auth"), comme le limiteur de robots de Shopify
   KIT_TEMOIN_JOURNAL=FICHIER  une ligne par requête : heure (s), méthode, chemin, code
 """
 import os
@@ -79,8 +81,11 @@ class Gestionnaire(SimpleHTTPRequestHandler):
         time.sleep(DELAIS.get(chemin, 0))
         code = refuse(chemin)
         if code == 429:
+            entetes = {"Retry-After": "1"}
+            if os.path.exists(os.environ.get("KIT_TEMOIN_SIGNATURE", "/nonexistent")):
+                entetes["Accept-Signature"] = 'sig1=("@authority" "signature-agent";key="sig1");created;expires;tag="web-bot-auth"'
             self.envoyer(429, "text/html; charset=utf-8", "<!doctype html><title>HTTP 429</title><h1>Ralentissez</h1>".encode(),
-                         corps, {"Retry-After": "1"})
+                         corps, entetes)
             return
         if code:
             self.envoyer(code, "text/html; charset=utf-8", f"<!doctype html><title>HTTP {code}</title><h1>Maintenance</h1>".encode(), corps)
