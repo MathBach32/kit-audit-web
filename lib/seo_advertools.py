@@ -577,9 +577,11 @@ def principal(url, dossier, max_pages=2000):
                 profondeur[c] = profondeur[u] + 1
                 file.append(c)
 
-    # Page atteinte par les liens mais non lue (refusée, sans réponse, erreur serveur) : ses liens manquent,
-    # orphelines et profondeur ne sont pas jugées. Une page que rien n'atteint depuis l'accueil n'y change rien.
-    maillage_incertain = renonce or any(est_page(u) and un in profondeur and (entier(s) in (0, 429) or entier(s) >= 500)
+    # Page atteinte par les liens mais non obtenue (refusée au robot, sans réponse) : ses liens, que le site sert
+    # aux moteurs, manquent ; orphelines et profondeur ne sont pas jugées. Une page en erreur (404, 500, 503
+    # isolé) n'a pas de liens, pour les moteurs non plus ; une page que rien n'atteint depuis l'accueil
+    # n'y change rien.
+    maillage_incertain = renonce or any(est_page(u) and un in profondeur and non_obtenue(s)
                                         for u, un, s in zip(df["url"], df["url_n"], df["status"]))
     entetes = {nom: colonne(html, "resp_headers_" + nom).fillna("").astype(str) for nom in [*SECURITE, "x-robots-tag"]}
     pages, problemes, semantique = [], [], []

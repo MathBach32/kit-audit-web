@@ -29,7 +29,7 @@
 #  11. les pages refusées ne donnent ni constat d'erreur ni constat de maillage (orphelines, profondeur), la
 #      synthèse ne juge que les pages obtenues, et un refus qui demande une signature de robot (Web Bot Auth,
 #      limiteur de Shopify) a sa propre cause dans le diagnostic ; une page seule refusée (2) suspend aussi le
-#      maillage sans fausser la médiane de texte, un 503 isolé (2b) reste un constat d'erreur.
+#      maillage sans fausser la médiane de texte ; un 503 isolé (2b) reste un constat d'erreur, maillage jugé.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -109,8 +109,8 @@ grep -q "Pages en erreur alors que le reste du site répond" "$T/c/2026-01-01/di
   && ! grep -q "| lighthouse | .*Blocage par le pare-feu" "$T/c/2026-01-01/diagnostic.md" \
   && ok "page en erreur : diagnostic propre à la page, pas un blocage" || ko "page en erreur : cause mal désignée ($T/c/2026-01-01/diagnostic.md)"
 grep -q "/contact.html,erreur-5xx," "$T/c/2026-01-01/seo/problemes.csv" 2> /dev/null \
-  && grep -q '"maillage_non_evalue": true' "$T/c/2026-01-01/seo/resume.json" \
-  && ok "page en erreur : 503 isolé gardé en constat d'erreur, maillage non évalué" || ko "page en erreur : constat 503 absent ou maillage jugé ($T/c.log)"
+  && ! grep -q '"maillage_non_evalue"' "$T/c/2026-01-01/seo/resume.json" && grep -q "/orpheline.html,orpheline," "$T/c/2026-01-01/seo/problemes.csv" \
+  && ok "page en erreur : 503 isolé gardé en constat d'erreur, maillage jugé (orphelines)" || ko "page en erreur : constat 503 absent ou maillage suspendu ($T/c.log)"
 
 # 3. Site entièrement bloqué : accessibilité et Unlighthouse en échec, sans mesure d'une page de refus
 echo "*" > "$T/refus.txt"
