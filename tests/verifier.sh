@@ -62,6 +62,28 @@ ok = urls == ["https://ex.fr/a"]
 print(f"{'OK' if ok else 'ÉCHEC':<10} reprise : adresse « /* » et ligne coupée écartées ({', '.join(urls)})")
 sys.exit(0 if ok else 1)
 PY
+# Synthèse, voyant du référencement : audit antérieur sans pages_obtenues (calcul d'alors), aucune page
+# obtenue (gris), trop peu de pages obtenues pour un « bon état » (orange, évaluation partielle)
+PYTHONPATH="$RACINE/lib" "$PYTHON" - "$TRAVAIL/voyants" <<'PY' || code=1
+import json, sys
+from pathlib import Path
+from synthese import Synthese
+base = {"pages_html": 10, "pages_explorees": 10, "pages_sitemap_seules": 0, "pages_indexables": 10, "codes": {"200": 10},
+        "redirections": 0, "sitemap": 10, "mots_median": 300, "profondeur_max": 2, "problemes": {},
+        "pages_par_gravite": {"haute": 0, "moyenne": 0, "basse": 0}}
+def voyant(nom, **r):
+    d = Path(sys.argv[1]) / nom / "seo"
+    d.mkdir(parents=True)
+    (d / "resume.json").write_text(json.dumps({**base, **r}), encoding="utf-8")
+    s = Synthese(d.parent)
+    s.referencement()
+    return s.voyants[-1][1], s.voyants[-1][3]
+ancien, zero = voyant("ancien"), voyant("zero", codes={"429": 10}, pages_obtenues=0, maillage_non_evalue=True)
+partiel = voyant("partiel", codes={"200": 2, "429": 8}, pages_obtenues=2, pages_non_demandees=5, maillage_non_evalue=True)
+ok = ancien[0] == "vert" and zero[0] == "gris" and partiel[0] == "orange" and "2 pages analysées sur 15 connues" in partiel[1]
+print(f"{'OK' if ok else 'ÉCHEC':<10} synthèse, voyant du référencement : ancien {ancien[0]}, aucune page {zero[0]}, partiel {partiel[0]} ({partiel[1]})")
+sys.exit(0 if ok else 1)
+PY
 "$RACINE/tests/reprise.sh" || code=1
 "$RACINE/tests/node.sh" || code=1
 "$RACINE/tests/lanceur.sh" || code=1

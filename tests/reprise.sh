@@ -28,7 +28,8 @@
 #      reprise aussi bloquée laisse le même ensemble de pages manquantes ;
 #  11. les pages refusées ne donnent ni constat d'erreur ni constat de maillage (orphelines, profondeur), la
 #      synthèse ne juge que les pages obtenues, et un refus qui demande une signature de robot (Web Bot Auth,
-#      limiteur de Shopify) a sa propre cause dans le diagnostic.
+#      limiteur de Shopify) a sa propre cause dans le diagnostic ; une page seule refusée (2) suspend aussi le
+#      maillage sans fausser la médiane de texte, un 503 isolé (2b) reste un constat d'erreur.
 # Pauses écourtées (KIT_PAUSES_ACCES, KIT_PAUSES_MAX, KIT_PAUSE_REPRISE) : quelques minutes en tout.
 #
 # Usage : tests/reprise.sh [--garder]     Code de retour : 0 si conforme.
@@ -76,6 +77,17 @@ for outil in seo lighthouse captures; do
 done
 ! grep -q "exploration arrêtée" "$T/b1.log" && ok "page bloquée : une seule page refusée en boucle n'arrête pas l'exploration" \
   || ko "page bloquée : exploration arrêtée pour la seule contact.html ($T/b1.log)"
+"$PYTHON" - "$T/b/2026-01-01/seo" <<'PY' || code=1
+import csv, json, statistics, sys
+r = json.load(open(sys.argv[1] + "/resume.json", encoding="utf-8"))
+pages = list(csv.DictReader(open(sys.argv[1] + "/pages.csv", encoding="utf-8")))
+sur_contact = [l["code"] for l in csv.DictReader(open(sys.argv[1] + "/problemes.csv", encoding="utf-8")) if l["url"].endswith("/contact.html")]
+mediane = int(statistics.median(float(p["mots"]) for p in pages if p["statut"] not in ("0", "429")))
+ok = not sur_contact and r.get("maillage_non_evalue") is True and r.get("pages_obtenues") == len(pages) - 1 and r.get("mots_median") == mediane
+print(f"{'OK' if ok else 'ÉCHEC':<10} page bloquée : constats sur contact.html {', '.join(sur_contact) or 'absents'}, maillage non évalué "
+      f"{r.get('maillage_non_evalue')}, {r.get('pages_obtenues')} pages obtenues sur {len(pages)}, texte médian {r.get('mots_median')} (attendu {mediane})")
+sys.exit(0 if ok else 1)
+PY
 grep -q "ERR contact.html mobile : page refusée" "$T/b1.log" && [ ! -e "$T/b/2026-01-01/lighthouse/contact.html_mobile.json" ] \
   && ok "page bloquée : aucune mesure Lighthouse de la page de refus" || ko "page bloquée : mesure Lighthouse de contact.html présente"
 grep -q "Blocage par le pare-feu" "$T/b/2026-01-01/diagnostic.md" 2> /dev/null && grep -q -- "--reprendre --dossier" "$T/b/2026-01-01/diagnostic.md" \
@@ -88,7 +100,7 @@ grep -q "Relevés incomplets" "$T/b/2026-01-01/synthese/synthese.html" 2> /dev/n
 
 # 2b. Page seule en maintenance (503) alors que l'accueil répond : sautée, sans ralentir le site
 echo "/contact.html - 503" > "$T/refus.txt"
-"$RACINE/bin/tout" "$URL" --seulement lighthouse --allure normale --sans-reprise --dossier "$T/c/2026-01-01" > "$T/c.log" 2>&1
+"$RACINE/bin/tout" "$URL" --seulement seo,lighthouse --allure normale --sans-reprise --dossier "$T/c/2026-01-01" > "$T/c.log" 2>&1
 e="$(etat "$T/c/2026-01-01" lighthouse)"
 [ "$e" = "incomplet 2" ] && ok "page en erreur : lighthouse $e" || ko "page en erreur : lighthouse « $e » (attendu incomplet 2)"
 [ "$(cut -f1 "$T/c/allure.txt" 2> /dev/null)" = normale ] && [ ! -e "$T/c/2026-01-01/.allure" ] \
@@ -96,6 +108,9 @@ e="$(etat "$T/c/2026-01-01" lighthouse)"
 grep -q "Pages en erreur alors que le reste du site répond" "$T/c/2026-01-01/diagnostic.md" 2> /dev/null \
   && ! grep -q "| lighthouse | .*Blocage par le pare-feu" "$T/c/2026-01-01/diagnostic.md" \
   && ok "page en erreur : diagnostic propre à la page, pas un blocage" || ko "page en erreur : cause mal désignée ($T/c/2026-01-01/diagnostic.md)"
+grep -q "/contact.html,erreur-5xx," "$T/c/2026-01-01/seo/problemes.csv" 2> /dev/null \
+  && grep -q '"maillage_non_evalue": true' "$T/c/2026-01-01/seo/resume.json" \
+  && ok "page en erreur : 503 isolé gardé en constat d'erreur, maillage non évalué" || ko "page en erreur : constat 503 absent ou maillage jugé ($T/c.log)"
 
 # 3. Site entièrement bloqué : accessibilité et Unlighthouse en échec, sans mesure d'une page de refus
 echo "*" > "$T/refus.txt"
@@ -308,7 +323,7 @@ sys.exit(0 if ok else 1)
 PY
 grep -q "signature de robot" "$T/f1.log" && ok "signature de robot demandée : annoncée au journal" || ko "signature de robot non annoncée ($T/f1.log)"
 PYTHONPATH="$RACINE/lib" "$PYTHON" -m diagnostic ecrire "$F" > "$T/f-diag.log" 2>&1
-grep -q "^| seo | incomplet | .* | Limiteur de robots de la plateforme" "$F/diagnostic.md" 2> /dev/null \
+grep -q "^| seo | incomplet | .* | Limiteur de robots du site" "$F/diagnostic.md" 2> /dev/null \
   && ok "diagnostic : limiteur de robots désigné avant le pare-feu" || ko "diagnostic : cause du limiteur absente ($F/diagnostic.md)"
 "$RACINE/bin/synthese" "$URL" --dossier "$F" > "$T/f-synthese.log" 2>&1
 grep -q "n'ont pas été obtenues" "$F/synthese/synthese.html" 2> /dev/null && grep -q "signature (Web Bot Auth)" "$F/synthese/synthese.html" \

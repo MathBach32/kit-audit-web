@@ -29,23 +29,22 @@ I = re.I
 
 # Catalogue des causes connues. motifs : expressions cherchées dans les journaux de l'outil ;
 # codes : codes de retour qui la désignent ; passagere : une simple reprise plus tard peut suffire
-# (sinon il faut d'abord corriger quelque chose) ; poids : priorité à indices égaux ; prioritaire : la cause,
-# dès qu'un indice la désigne, passe devant les autres, dont elle précise l'explication.
+# (sinon il faut d'abord corriger quelque chose) ; poids : priorité à indices égaux ; precise : la cause précise
+# celle qu'elle nomme (mêmes refus) et passe juste devant elle quand les deux sont désignées.
 CAUSES = [
-    # Les mêmes refus 429 désignent aussi « blocage » : ils sont bien plus nombreux que l'indice de la signature
-    # demandée (une ligne de seo_advertools), d'où « prioritaire ».
-    {"id": "signature_robots", "prioritaire": True,
-     "libelle": "Limiteur de robots de la plateforme du site (Shopify) : signature de robot exigée (Web Bot Auth)",
+    # Les refus 429 désignent aussi « blocage », par des indices bien plus nombreux que la seule ligne qui relève
+    # la signature demandée (seo_advertools), d'où « precise ». Constaté sur une boutique Shopify en décembre 2026 :
+    # fiches produit encore refusées au robot après 48 h sans requête, quelques-unes seulement à une autre reprise.
+    {"id": "signature_robots", "precise": "blocage",
+     "libelle": "Limiteur de robots du site (Cloudflare, Shopify…) : signature de robot exigée (Web Bot Auth)",
      "motifs": [r"signature de robot", r"web-bot-auth"], "passagere": False, "poids": 5,
      "explication": "Le site répond 429 en demandant aux robots une signature (Web Bot Auth, en-tête Accept-Signature). "
-                    "Ce limiteur, propre à la plateforme (Shopify, derrière Cloudflare), refuse surtout le robot "
-                    "d'exploration sur le catalogue (fiches produit, collections), alors qu'un navigateur obtient les mêmes "
-                    "pages : ralentir ou attendre ne suffit pas (resineclat.fr, décembre 2026 : fiches encore refusées "
-                    "après 48 h sans requête ; une autre reprise n'en a obtenu que quelques-unes).",
+                    "Ce limiteur refuse surtout le robot d'exploration, souvent sur le catalogue (fiches produit, "
+                    "collections), alors qu'un navigateur obtient les mêmes pages : ralentir ou attendre ne suffit pas.",
      "remede": "Ne pas relancer l'exploration en boucle : une reprise plus tard n'obtient au mieux que quelques pages. "
-               "Les outils fondés sur Chrome (Lighthouse, Unlighthouse, captures) mesurent ces pages. Pour une "
-               "exploration complète, il faudrait que le kit signe ses requêtes (Web Bot Auth), ce qu'il ne sait pas "
-               "encore faire, et que le marchand crée la signature dans l'administration Shopify."},
+               "Les outils fondés sur Chrome (Lighthouse, Unlighthouse, captures) mesurent ces pages. Une exploration "
+               "complète demanderait que le kit signe ses requêtes (Web Bot Auth), ce qu'il ne sait pas encore faire, "
+               "et que le propriétaire du site accepte cette signature (Shopify : dans l'administration de la boutique)."},
     {"id": "blocage", "libelle": "Blocage par le pare-feu de l'hébergeur (trop de requêtes du poste d'audit)",
      # 429 et 503 seulement comme codes de réponse (pas une durée ni un chemin qui contiendrait ces chiffres)
      "motifs": [r"(code|status|statut|HTTP|\[)\W{0,3}(429|503)\b", r"\b(429|503) (Too Many|Service Unavailable|Unknown Status)",
@@ -221,8 +220,10 @@ def sources(d, outil):
         yield str(f.relative_to(d)), lire(f, 40)
     if outil == "seo":
         yield "seo/scrapy.log", [l for l in lire(o / "scrapy.log", 4000) if re.search(r"ERROR|WARNING|status_count/(429|503)|Retrying", l)]
-        try:   # relevé par seo_advertools dans les refus (en-tête Accept-Signature) : cause signature_robots
-            if json.loads((o / "resume.json").read_text(encoding="utf-8")).get("signature_robots_demandee"):
+        try:   # relevé par seo_advertools dans les refus (en-tête Accept-Signature), lors de cette exécution
+            r, d0 = o / "resume.json", o / ".debut"
+            if ((not d0.exists() or r.stat().st_mtime >= d0.stat().st_mtime)
+                    and json.loads(r.read_text(encoding="utf-8")).get("signature_robots_demandee")):
                 yield "seo/resume.json", ["refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth)"]
         except (OSError, ValueError, AttributeError):
             pass
@@ -265,8 +266,11 @@ def causes_probables(d, outil, code, manquants=()):
             t = trouvees.setdefault(c["id"], {"cause": c, "indices": 0, "extraits": []})
             t["indices"] += 10
             t["extraits"].insert(0, f"manifeste.json : {outil} a fini avec le code {code}")
-    classees = sorted(trouvees.values(), key=lambda t: (bool(t["cause"].get("prioritaire")),
-                                                        t["indices"] * (1 + t["cause"]["poids"])), reverse=True)[:3]
+    score = {i: t["indices"] * (1 + t["cause"]["poids"]) for i, t in trouvees.items()}
+    for i, t in trouvees.items():
+        if t["cause"].get("precise") in score:
+            score[i] = max(score[i], score[t["cause"]["precise"]] + 0.01)
+    classees = sorted(trouvees.values(), key=lambda t: score[t["cause"]["id"]], reverse=True)[:3]
     if not classees:
         fin = [f"{nom} : {l.strip()[:220]}" for nom, lignes in sources(d, outil) for l in lignes[-5:] if l.strip()][-EXTRAITS * 2:]
         classees = [{"cause": INCONNUE, "indices": 0, "extraits": fin}]

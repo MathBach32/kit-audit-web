@@ -511,16 +511,21 @@ def principal(url, dossier, max_pages=2000):
         resume["pages_non_demandees"] = len(jamais)
         if jamais or renonce:
             print(f"exploration {'arrêtée' if renonce else 'incomplète'} : {len(jamais)} page(s) connue(s) jamais demandée(s)")
-    # Pages refusées au robot (429, 503) ou sans réponse : non obtenues, comptées par le bilan parmi les
-    # manquantes, mais pas des constats sur le site ; et sans leurs liens, le maillage (orphelines, profondeur)
-    # n'est pas évaluable. Le 15/12/2026, 220 refus de Shopify comptaient comme « Page en erreur (4xx) » et la
-    # synthèse annonçait « 227 pages sur 264 avec un constat de gravité haute ».
-    refusees = df["status"].map(refusee)
-    maillage_incertain = renonce or bool((refusees & df["url"].map(est_page)).any())   # ressource refusée : sans effet
-    # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature : Shopify, Cloudflare) :
-    # attendre ne suffit pas (resineclat.fr, décembre 2026), cause propre dans le diagnostic (lib/diagnostic.py)
+    # Pages non obtenues : refusées au robot (429) ou sans réponse (0), et 503 quand le site limite le robot
+    # (429 reçus ou exploration arrêtée) ; un 503 isolé reste un constat d'erreur (panne, maintenance). Comptées
+    # par le bilan parmi les manquantes, elles ne sont pas des constats sur le site : le 15/12/2026, 220 refus de
+    # Shopify comptaient comme « Page en erreur (4xx) » et la synthèse annonçait « 227 pages sur 264 » à traiter.
+    codes_df = df["status"].map(entier)
+    limite = renonce or bool((codes_df == 429).any())
+
+    def non_obtenue(statut):
+        code = entier(statut)
+        return code in (0, 429) or (code == 503 and limite)
+
+    # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature ; Cloudflare, Shopify) :
+    # ralentir ou attendre ne suffit pas, cause propre dans le diagnostic (lib/diagnostic.py)
     signature = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
-    if signature and df.loc[refusees, signature].astype(str).str.contains("web-bot-auth", case=False).any():
+    if signature and df.loc[codes_df == 429, signature].astype(str).str.contains("web-bot-auth", case=False).any():
         resume["signature_robots_demandee"] = True
         print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
     df["_entete_link"] = colonne(df, "resp_headers_Link")
@@ -572,6 +577,10 @@ def principal(url, dossier, max_pages=2000):
                 profondeur[c] = profondeur[u] + 1
                 file.append(c)
 
+    # Page atteinte par les liens mais non lue (refusée, sans réponse, erreur serveur) : ses liens manquent,
+    # orphelines et profondeur ne sont pas jugées. Une page que rien n'atteint depuis l'accueil n'y change rien.
+    maillage_incertain = renonce or any(est_page(u) and un in profondeur and (entier(s) in (0, 429) or entier(s) >= 500)
+                                        for u, un, s in zip(df["url"], df["url_n"], df["status"]))
     entetes = {nom: colonne(html, "resp_headers_" + nom).fillna("").astype(str) for nom in [*SECURITE, "x-robots-tag"]}
     pages, problemes, semantique = [], [], []
 
@@ -609,7 +618,7 @@ def principal(url, dossier, max_pages=2000):
                 "_texte": premier(l.get("texte_principal")) or texte}
         pages.append(page)
 
-        if refusee(statut):   # refusée au robot ou sans réponse : page non obtenue (bilan), pas un constat
+        if non_obtenue(statut):   # page non obtenue (bilan), pas un constat sur le site
             continue
         if statut >= 400:
             ajouter(u, "erreur-5xx" if statut >= 500 else "erreur-4xx", f"code {statut}")
@@ -775,7 +784,7 @@ def principal(url, dossier, max_pages=2000):
     for un in urls_sitemap:
         if un in redirige:
             ajouter(un, "sitemap-erreur", f"redirigée ({statuts.get(un, '3xx')}) vers {finale_de(un)}")
-        elif un in statuts and statuts[un] != 200 and not refusee(statuts[un]):
+        elif un in statuts and statuts[un] != 200 and not non_obtenue(statuts[un]):
             ajouter(un, "sitemap-erreur", f"code {statuts[un]}")
         elif un in par_n and par_n[un]["statut"] == 200 and not par_n[un]["indexable"]:
             ajouter(un, "sitemap-non-indexable", par_n[un]["raison_non_indexable"])
@@ -825,17 +834,18 @@ def principal(url, dossier, max_pages=2000):
     profondeurs = [p["profondeur"] for p in pages if isinstance(p["profondeur"], int)]
     if maillage_incertain:
         resume["maillage_non_evalue"] = True
+    mots = pages_df.loc[[not non_obtenue(s) for s in pages_df["statut"]], "mots"]   # pas les pages de refus
     par_gravite = defaultdict(set)
     for pb in problemes:
         par_gravite[pb["gravite"]].add(normaliser(pb["url"]))
     resume.update({
-        "site": depart, "pages_html": len(pages), "pages_obtenues": sum(not refusee(p["statut"]) for p in pages),
+        "site": depart, "pages_html": len(pages), "pages_obtenues": sum(not non_obtenue(p["statut"]) for p in pages),
         "pages_explorees": sum(p["source"] == "liens" for p in pages),
         "pages_sitemap_seules": sum(p["source"] == "sitemap" for p in pages),
         "pages_indexables": len(indexables), "codes": dict(Counter(str(p["statut"]) for p in pages)),
         "redirections": len(redirige),
         "sitemap": len(urls_sitemap), "orphelines": len(pages_par_code.get("orpheline", ())),
-        "mots_median": int(pages_df["mots"].median()), "profondeur_max": max(profondeurs, default=0),
+        "mots_median": int(mots.median()) if len(mots) else 0, "profondeur_max": max(profondeurs, default=0),
         "problemes": {c: len(v) for c, v in sorted(pages_par_code.items(), key=lambda kv: -len(kv[1]))},
         "pages_par_gravite": {g: len(par_gravite.get(g, ())) for g in ("haute", "moyenne", "basse")},
         "constats": len(problemes), "liens_internes": len(liens),
