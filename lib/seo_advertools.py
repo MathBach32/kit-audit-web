@@ -336,6 +336,11 @@ def lire_precedent(dossier):
             continue
         if c.empty or "url" not in c:
             continue
+        # « https://site/* » prise à la lettre par une version antérieure du kit (PR #28) : jamais une page du
+        # site, mais une 404 reprise à chaque fois (« Page en erreur » dans la synthèse de resineclat.fr)
+        c = c[~c["url"].astype(str).str.contains(r"^[^?#]*/\*+$", regex=True)]
+        if c.empty:
+            continue
         cadres.append(c.assign(**({} if "status" in c else {"status": np.nan}),
                                **({} if "source" in c else {"source": source_de(f)})))
     lignes = pd.concat(cadres, ignore_index=True) if cadres else pd.DataFrame()

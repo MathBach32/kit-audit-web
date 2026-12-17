@@ -48,6 +48,20 @@ code=$?
 refus="$(PYTHONPATH="$RACINE/lib" "$PYTHON" -m kit acces "http://127.0.0.1:$PORT/surcharge.xml")" && code=1
 [ "$refus" = "code 429 : trop de requêtes" ] || { echo "ÉCHEC      sonde d'accès : « $refus » pour un 429"; code=1; }
 PYTHONPATH="$RACINE/lib" "$PYTHON" -m kit acces "http://127.0.0.1:$PORT/" > /dev/null || { echo "ÉCHEC      sonde d'accès : accueil refusé"; code=1; }
+# Reprise d'une exploration faite par une version antérieure du kit : l'adresse « /* » prise à la lettre
+# (PR #28) n'est pas reprise ; une ligne coupée par une interruption est écartée seule
+PYTHONPATH="$RACINE/lib" "$PYTHON" - "$TRAVAIL/precedent" <<'PY' || code=1
+import json, sys
+from pathlib import Path
+from seo_advertools import lire_precedent
+d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True)
+lignes = [{"url": "https://ex.fr/*", "status": 404}, {"url": "https://ex.fr/a", "status": 200}]
+(d / "crawl.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lignes) + '{"url": "https://ex.fr/b", "sta', encoding="utf-8")
+urls = sorted(lire_precedent(d)[0]["url"])
+ok = urls == ["https://ex.fr/a"]
+print(f"{'OK' if ok else 'ÉCHEC':<10} reprise : adresse « /* » et ligne coupée écartées ({', '.join(urls)})")
+sys.exit(0 if ok else 1)
+PY
 "$RACINE/tests/reprise.sh" || code=1
 "$RACINE/tests/node.sh" || code=1
 "$RACINE/tests/lanceur.sh" || code=1
