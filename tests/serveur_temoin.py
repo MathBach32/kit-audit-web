@@ -32,7 +32,8 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent / "site-temoin"
 REDIRECTIONS = {"/ancienne-page": "/actualites.html", "/Page_Ancienne.html": "/a-propos/",
-                "/se-connecter": "/wp-login.php?redirect_to=%2F"}   # destination exclue (config/exclusions_pages.txt)
+                "/se-connecter": "/wp-login.php?redirect_to=%2F",   # destination exclue (config/exclusions_pages.txt)
+                "/offre-du-jour": "/cart/add?id=9876543210"}   # remplirait le panier (config/adresses_action.txt)
 ERREURS = {"/erreur-serveur": 500, "/surcharge.xml": 429}   # 429 : serveur qui refuse les robots
 DEFI = "/defi.xml"   # protection anti-robots : 307 vers elle-même avec un cookie, puis 200
 DELAIS = {"/lente.html": 2.0}

@@ -82,13 +82,14 @@ SEO["donnees-structurees-absentes"] = INDEXABLES - {"/", "/profond/2.html"}
 SEMANTIQUE = {"/": ("Organization, WebSite", ""), "/profond/2.html": ("WebPage (microdonnées)", "og:title, og:description, og:image"),
               "/lente.html": ("", "viewport, og:title, og:description, og:image, données structurées, header, nav, footer")}
 PAGES_200 = 24      # pages HTML en 200, reprises par les autres outils
-SEO_RESUME = {"pages_html": 27, "pages_sitemap_seules": 3, "redirections": 3, "orphelines": 2, "profondeur_max": 4}
+SEO_RESUME = {"pages_html": 27, "pages_sitemap_seules": 3, "redirections": 4, "orphelines": 2, "profondeur_max": 4}
 EXCLUES = ("replytocom", "/feed/", "wp-login")   # config/exclusions_pages.txt : jamais explorées ni auditées
 # config/adresses_action.txt : ouvrent une commande, remplissent le panier ou déconnectent ; aucun outil ne doit
-# les demander (tests/verifier.sh le contrôle dans le journal du serveur). Adresses de tests/site-temoin/index.html.
+# les demander (tests/verifier.sh le contrôle dans le journal du serveur). Adresses de tests/site-temoin/index.html, où
+# /offre-du-jour redirige vers l'une d'elles : seule l'exploration, qui ne suit pas les redirections, la demande.
 ACTIONS = ("/buy/", "/cart/add", "add-to-cart=", "/panier?add=1", "/user/logout")
 # Règles axe attendues : règle → pages
-AXE = {"image-alt": 1, "label": 1, "color-contrast": 1, "link-name": 1, "document-title": 3, "html-has-lang": 3,
+AXE = {"image-alt": 1, "label": 1, "color-contrast": 2, "link-name": 1, "document-title": 3, "html-has-lang": 3,
        "meta-refresh": 1}
 
 
@@ -183,9 +184,9 @@ class Verification:
         self.exiger(not speciaux, f"liens : liens téléphone ou courriel classés à vérifier ({speciaux[:3]})")
         actions = [l["lien"] for f in ("a_verifier", "liens_casses") for l in self.lire_csv(f"liens/{f}.csv")
                    if any(a in l["lien"] for a in ACTIONS)]
-        self.exiger(not actions and r.get("adresses_action") == len(ACTIONS),
+        self.exiger(not actions and r.get("adresses_action") == len(ACTIONS) + 1,   # et /offre-du-jour
                     f"liens : adresses d'ajout au panier ou de déconnexion listées ({actions}), {r.get('adresses_action')} "
-                    f"écartée(s) au lieu de {len(ACTIONS)}")
+                    f"écartée(s) au lieu de {len(ACTIONS) + 1}")
         # la page de redirection meta refresh n'a aucun lien à vérifier
         self.exiger(r.get("pages_analysees") == PAGES_200 - 1, f"liens : {r.get('pages_analysees')} pages analysées au lieu de {PAGES_200 - 1}")
         self.exiger(r.get("redirections", 0) >= 2, f"liens : {r.get('redirections')} redirection(s) au lieu d'au moins 2")
@@ -197,7 +198,8 @@ class Verification:
         # texte sur une image : axe ne peut pas trancher, le kit le range « à vérifier » et non en défaut
         self.exiger(any(l["regle"] == "color-contrast" and l["impact"] == "à vérifier" for l in lignes),
                     "accessibilité : le texte sur une image devrait être un contraste « à vérifier »")
-        # contact.html : trois textes animés, invisibles pour axe seul ; les deux premiers sont affichés avant la mesure
+        # contact.html : trois textes animés, invisibles pour axe seul ; les deux premiers sont affichés avant la mesure. Un
+        # quatrième, trop pâle, s'efface au bout d'une minute : encore affiché, il compte parmi les défauts de contraste
         self.exiger(r.get("textes_masques") == 1, f"accessibilité : {r.get('textes_masques')} texte(s) masqué(s) au lieu de 1")
         for regle, pages in AXE.items():
             self.exiger(regles.get(regle) == pages, f"accessibilité : {regle} sur {regles.get(regle, 0)} page(s) au lieu de {pages}")

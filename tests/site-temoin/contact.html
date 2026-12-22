@@ -8,6 +8,8 @@
 @media (prefers-reduced-motion: no-preference) { .theme { opacity: .01 } }
 .animation { animation: apparition 60s }
 .defilement { opacity: .01 }
+@keyframes disparition { to { opacity: 0 } }
+.message { color: #aaa; background: #fff; animation: disparition 1s 60s forwards }
 </style></head>
 <body>
 <header><nav><a href="/">Accueil</a> <a href="/contact.html">Contact</a> <a href="/actualites.html">Actualités</a> <a href="/a-propos/">À propos</a></nav></header>
@@ -15,6 +17,7 @@
 <p class="theme">Texte affiché au défilement, sauf pour qui refuse les animations : il se voit alors tout de suite.</p>
 <p class="animation">Texte qui met une minute à apparaître.</p>
 <p class="defilement">Texte qu'un script n'affiche qu'au défilement.</p>
+<p class="message">Message gris clair, lisible une minute avant de s'effacer.</p>
 <video controls width="120" height="40"><img src="/logo.svg" width="120" height="40"></video>
 <form action="/envoyer" method="post"><input type="text" name="nom"> <input type="email" name="courriel" placeholder="Courriel">
 <button type="submit">Envoyer</button></form>

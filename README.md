@@ -196,11 +196,12 @@ ligne > Préférences > *Crawler access*) : trois valeurs, `Signature-Input`, `S
 `www.exemple.fr` en demandent deux). Lancer `bin/signature exemple.fr` et coller le message reçu, en
 entier : la commande y trouve les trois valeurs et refuse une signature incomplète ou expirée ; pour
 Shopify, elle en contrôle aussi l'authenticité avec la clé publique de la plateforme, sans rien
-demander au site. L'exploration, l'inventaire et la vérification des liens la joignent ensuite à leurs
-requêtes vers cet hôte, et le journal de l'audit le dit, ou dit pourquoi elle ne part pas (expirée,
-créée pour un autre nom). Si le site refuse encore des requêtes signées, la signature n'est sans doute
-pas valable : l'exploration renonce après deux attentes et le diagnostic le signale. Les valeurs ne
-paraissent ni à l'écran, ni dans les résultats, ni dans les journaux, ni dans la liste des processus.
+demander au site, et dit si elle n'a pas pu le faire. L'exploration, l'inventaire et la vérification des
+liens la joignent ensuite à leurs requêtes vers cet hôte, et le journal de l'audit le dit, ou dit
+pourquoi elle ne part pas (expirée, créée pour un autre nom). Si le site en redemande une malgré celle
+envoyée, il ne la reconnaît sans doute pas : l'exploration renonce après deux attentes et le diagnostic
+le signale. De rares refus parmi beaucoup de pages obtenues ne suffisent pas à le conclure. Les valeurs
+ne paraissent ni à l'écran, ni dans les résultats, ni dans les journaux, ni dans la liste des processus.
 `bin/signature --liste` donne les dates de fin, `--supprimer` oublie une signature.
 
 **Bilan et reprise.** En fin d'audit, `lib/bilan.py` juge chaque outil sur ses résultats et non sur
@@ -249,7 +250,8 @@ qu'aucun lien n'atteint sont téléchargées à leur tour : ce sont les pages or
 Les adresses dont la seule ouverture déclenche une action (ajout au panier, achat immédiat,
 déconnexion) sont listées dans [`config/adresses_action.txt`](config/adresses_action.txt) : ni
 l'exploration, ni la vérification des liens, ni Unlighthouse quand il explore lui-même le site ne les
-ouvrent jamais. Sur une boutique Shopify, chacune créerait un panier ou une commande en attente.
+ouvrent. Sur une boutique Shopify, chacune créerait un panier ou une commande en attente. La
+vérification des liens écarte aussi les adresses que l'exploration a vues rediriger vers l'une d'elles.
 
 Chaque constat porte un code du catalogue [`config/problemes.csv`](config/problemes.csv) : libellé,
 catégorie, gravité (haute, moyenne, basse), explication et correction en langage courant. La
@@ -263,9 +265,9 @@ chaque page et la lisibilité des adresses.
 
 Ne sont pas des défauts, et ne sont donc pas signalés : un H1 fait d'un logo dont le texte de
 remplacement donne le nom, l'image de repli d'une vidéo sans `alt`, les pages 2 et suivantes d'une
-liste (`?page=2`, `/page/2/`) et les pages de recherche du site qui reprennent le titre, la
-description ou le H1 d'une autre page. Une première page redonnée sous une seconde adresse
-(`?page=1`) l'est toujours.
+liste dont la première page est connue (`?page=2`, `/page/2/`) et les pages de recherche du site qui
+reprennent le titre, la description ou le H1 d'une autre page. Une première page redonnée sous une
+seconde adresse (`?page=1`) l'est toujours.
 
 Le **balisage sémantique** de chaque page en 200 est relevé dans `seo/semantique.csv` : title,
 description, H1, langue, viewport, canonique, Open Graph (`og:title`, `og:description`,
@@ -318,7 +320,7 @@ sous-dossier.
 - `config/exclusions_pages.txt` : adresses qui ne sont pas des pages (administration, flux,
   partage) ; utilisé par `seo`.
 - `config/adresses_action.txt` : adresses qui agissent dès qu'on les ouvre (panier, achat immédiat,
-  déconnexion), jamais demandées par `seo`, `liens` ni `unlighthouse`. Y ajouter celles d'un autre
+  déconnexion), que ni `seo`, ni `liens`, ni `unlighthouse` ne demandent. Y ajouter celles d'un autre
   logiciel de boutique.
 - `config/problemes.csv` : catalogue des constats SEO (libellés, gravités, explications).
 - `config/pa11y.json` : norme, moteur, une page à la fois (plus stable que deux). Le moteur `kit`
@@ -333,11 +335,14 @@ sous-dossier.
   comme pour un visiteur qui refuse les animations (réglage *prefers-reduced-motion*) : un défaut propre
   à une animation lui échappe. Un texte encore presque transparent après une seconde, sans doute parce
   qu'un script ne l'affiche qu'au défilement, est « à vérifier » : son contraste une fois affiché n'est
-  pas mesuré. Lighthouse et Unlighthouse ont leur propre moteur axe, sans cette précaution : leur note
-  d'accessibilité peut rester trop basse sur un thème aux textes animés.
-- Poids des images : celui de l'adresse `src`, à la plus grande taille demandée par les pages, dans le
-  format envoyé à un navigateur. Avec `srcset`, un téléphone peut en charger une plus petite. Les
-  images que seul le sitemap déclare sont pesées à part, dans leur fichier d'origine.
+  pas mesuré. À l'intérieur d'un composant web (*shadow DOM*), que pa11y ne désigne que par sa balise,
+  un tel texte reste compté en défaut. Lighthouse et Unlighthouse ont leur propre moteur axe, sans cette
+  précaution : leur note d'accessibilité peut rester trop basse sur un thème aux textes animés.
+- Poids des images : celui de l'adresse `src` (sinon celle du chargement différé, sinon la plus grande
+  de `srcset`), à la plus grande taille demandée par les pages, dans le format envoyé à un navigateur.
+  Avec `srcset`, un écran peut en charger une autre, plus petite ou plus grande. Les images que seul
+  le sitemap déclare sont pesées à part, dans leur fichier d'origine. Les pixels de mesure d'audience
+  ne sont ni demandés ni comptés ; un flux sans fin (webcam) compte pour une image sans poids.
 - Liens cassés : le code d'erreur d'une adresse d'envoi de formulaire (POST), que `lychee` ouvre comme
   un simple lien, ne dit rien du formulaire, et un site tiers qui refuse un robot (401, 403, 406) peut
   s'ouvrir dans un navigateur : les deux sont « à vérifier ». Restent des liens cassés un refus du site
