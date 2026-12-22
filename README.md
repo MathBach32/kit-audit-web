@@ -248,8 +248,8 @@ qu'aucun lien n'atteint sont téléchargées à leur tour : ce sont les pages or
 
 Les adresses dont la seule ouverture déclenche une action (ajout au panier, achat immédiat,
 déconnexion) sont listées dans [`config/adresses_action.txt`](config/adresses_action.txt) : ni
-l'exploration ni la vérification des liens ne les ouvrent jamais. Sur une boutique Shopify, chacune
-créerait un panier ou une commande en attente.
+l'exploration, ni la vérification des liens, ni Unlighthouse quand il explore lui-même le site ne les
+ouvrent jamais. Sur une boutique Shopify, chacune créerait un panier ou une commande en attente.
 
 Chaque constat porte un code du catalogue [`config/problemes.csv`](config/problemes.csv) : libellé,
 catégorie, gravité (haute, moyenne, basse), explication et correction en langage courant. La
@@ -318,8 +318,8 @@ sous-dossier.
 - `config/exclusions_pages.txt` : adresses qui ne sont pas des pages (administration, flux,
   partage) ; utilisé par `seo`.
 - `config/adresses_action.txt` : adresses qui agissent dès qu'on les ouvre (panier, achat immédiat,
-  déconnexion), jamais demandées par `seo` ni par `liens`. Y ajouter celles d'un autre logiciel de
-  boutique.
+  déconnexion), jamais demandées par `seo`, `liens` ni `unlighthouse`. Y ajouter celles d'un autre
+  logiciel de boutique.
 - `config/problemes.csv` : catalogue des constats SEO (libellés, gravités, explications).
 - `config/pa11y.json` : norme, moteur, une page à la fois (plus stable que deux). Le moteur `kit`
   ([`lib/pa11y-runner-kit.js`](lib/pa11y-runner-kit.js)) est axe, moins les faux défauts des textes
@@ -329,18 +329,20 @@ sous-dossier.
 
 ## Limites connues
 
-- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes. Un texte encore
-  presque transparent après une seconde, parce qu'un script ne l'affiche qu'au défilement, est
-  « à vérifier » : son contraste une fois affiché n'est pas mesuré. Lighthouse et Unlighthouse ont leur
-  propre moteur axe, sans cette précaution : leur note d'accessibilité peut rester trop basse sur un
-  thème aux textes animés.
+- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes. pa11y mesure les pages
+  comme pour un visiteur qui refuse les animations (réglage *prefers-reduced-motion*) : un défaut propre
+  à une animation lui échappe. Un texte encore presque transparent après une seconde, sans doute parce
+  qu'un script ne l'affiche qu'au défilement, est « à vérifier » : son contraste une fois affiché n'est
+  pas mesuré. Lighthouse et Unlighthouse ont leur propre moteur axe, sans cette précaution : leur note
+  d'accessibilité peut rester trop basse sur un thème aux textes animés.
 - Poids des images : celui de l'adresse `src`, à la plus grande taille demandée par les pages, dans le
   format envoyé à un navigateur. Avec `srcset`, un téléphone peut en charger une plus petite. Les
   images que seul le sitemap déclare sont pesées à part, dans leur fichier d'origine.
-- Liens cassés : l'erreur d'une adresse d'envoi de formulaire (POST), que `lychee` ouvre comme un
-  simple lien, ne dit rien du formulaire, et un site tiers qui refuse un robot (401, 403, 406) peut
-  s'ouvrir dans un navigateur : les deux sont « à vérifier ». Un refus du site audité à ses propres
-  pages reste un lien cassé.
+- Liens cassés : le code d'erreur d'une adresse d'envoi de formulaire (POST), que `lychee` ouvre comme
+  un simple lien, ne dit rien du formulaire, et un site tiers qui refuse un robot (401, 403, 406) peut
+  s'ouvrir dans un navigateur : les deux sont « à vérifier ». Restent des liens cassés un refus du site
+  audité à ses propres pages, un formulaire dont le serveur ne répond pas du tout, et le 403 d'un
+  hébergement de fichiers (Amazon S3, CloudFront…), qui vaut pour tout le monde.
 - Blocages par les hébergeurs : voir [Blocages, reprise et diagnostic](#blocages-reprise-et-diagnostic).
   Les refus sont consignés dans `refus.tsv` (date, outil, raison, levé ou persistant, adresse), et
   la synthèse signale en tête les relevés incomplets. `bin/liens` garde les cookies des protections

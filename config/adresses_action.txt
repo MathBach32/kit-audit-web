@@ -4,11 +4,13 @@
 #
 # Adresses qui agissent dès qu'on les ouvre, au lieu d'afficher une page : achat immédiat, ajout au panier,
 # déconnexion (expressions régulières, une par ligne). Aucun outil du kit ne les demande : bin/seo ne les
-# explore pas, bin/liens les écarte de lychee (--exclude), et ni les listes de pages (est_page, lib/kit.py)
-# ni le résumé des liens (lib/liens_resume.py) ne les retiennent.
+# explore pas, bin/liens les écarte de lychee (--exclude), Unlighthouse de son exploration
+# (config/unlighthouse.config.mjs), et ni les listes de pages (est_page, lib/kit.py) ni le résumé des liens
+# (lib/liens_resume.py) ne les retiennent.
 # Constaté le 22/12/2026 sur une boutique Shopify : lychee avait suivi la balise <link> « achat immédiat » de
 # chaque fiche produit et ouvert une commande par produit.
-# Syntaxe commune à Python et à Rust (lychee) : ni (?=…) ni (?<=…), ni drapeau (?i).
+# Syntaxe commune à Python, à Rust (lychee) et à JavaScript : ni (?=…) ni (?<=…), ni drapeau (?i). Unlighthouse
+# n'y compare que le chemin et les paramètres : ne pas s'appuyer sur le nom du site.
 
 # Shopify : achat immédiat et lien permanent de panier (/buy/ ou /cart/<variante>:<quantité>)
 /(buy|cart)/\d+(:|%3[Aa])\d
@@ -17,8 +19,9 @@
 # WooCommerce : ajout au panier, retrait, lien de commande directe ; liste d'envies (YITH)
 [?&](add-to-cart|remove_item|undo_item|wc-ajax|add_to_wishlist)=
 /checkout-link/
-# PrestaShop : ajout, retrait et changement de quantité
-[?&](add|delete|update)=1([&#]|$)
+# PrestaShop : ajout, retrait et changement de quantité (d'un produit : « ?update=1 » seul peut être une page)
+[?&](add|delete|update)=1&([^#]*&)?id_product=
+[?&]id_product=[^#]*&(add|delete|update)=1([&#]|$)
 # Easy Digital Downloads
 [?&]edd_action=
 # Déconnexion : Shopify et Magento, WooCommerce, PrestaShop, WordPress, Drupal, Joomla

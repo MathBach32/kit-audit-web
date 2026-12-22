@@ -43,16 +43,17 @@ AGISSENT = [f"{B}{c}" for c in (
     "/buy/55372874744186:1?ucp/version=2026-08-25", "/cart/55372874744186:1,56982383591802:2", "/cart/123%3A1",
     "/cart/add?id=1", "/cart/add.js", "/fr/cart/add", "/cart/change?line=1&quantity=0", "/cart/clear", "/checkout/cart/add/product/3/",
     "/?add-to-cart=12", "/boutique/?orderby=price&add-to-cart=12", "/panier/?remove_item=ab12&_wpnonce=1", "/?wc-ajax=add_to_cart",
-    "/checkout-link/?products=12:1", "/panier?add=1&id_product=3&token=x", "/panier?id_product=3&delete=1",
+    "/checkout-link/?products=12:1", "/panier?add=1&id_product=3&token=x", "/panier?update=1&op=up&id_product=3", "/panier?id_product=3&delete=1",
     "/?edd_action=add_to_cart&download_id=4", "/account/logout", "/customer/account/logout/", "/mon-compte/customer-logout/",
     "/?mylogout=", "/wp-login.php?action=logout&_wpnonce=1", "/user/logout?token=x", "/index.php?option=com_users&task=user.logout")]
 PAGES = [f"{B}{c}" for c in (
     "/", "/cart", "/cart/", "/panier", "/checkout/", "/collections/all?page=2", "/products/buy-1-get-1", "/blogs/infos/cart/additions",
-    "/account/login", "/mon-compte/", "/?p=12", "/blog/add-to-cart-ou-acheter/", "/search?q=add", "/a/buy/12", "/pages/logout-info")]
+    "/account/login", "/mon-compte/", "/?p=12", "/blog/add-to-cart-ou-acheter/", "/search?q=add", "/a/buy/12", "/pages/logout-info",
+    "/infos?update=1", "/liste?add=1&page=2", "/module?id_product=3")]
 
 
 def controle_adresses_action():
-    """Une adresse qui agit dès qu'on l'ouvre est écartée partout : listes de pages, exploration, lychee, résumé."""
+    """Une adresse qui agit dès qu'on l'ouvre est écartée partout : listes de pages, exploration, lychee, Unlighthouse."""
     erreurs = []
     exclue = seo_advertools.re.compile(seo_advertools.exclusions())
     for u in AGISSENT:
@@ -67,14 +68,23 @@ def controle_adresses_action():
     motifs = lire_liste(RACINE / "config/adresses_action.txt")
     with tempfile.TemporaryDirectory() as d:
         page = Path(d) / "page.html"
-        page.write_text("".join(f'<link rel="alternate" href="{u.replace("&", "&amp;")}">' for u in AGISSENT + PAGES), encoding="utf-8")
+        reseau = "https://www.facebook.com/page"   # écartée par config/lychee.toml, que les --exclude complètent sans la remplacer
+        page.write_text("".join(f'<link rel="alternate" href="{u.replace("&", "&amp;")}">' for u in [reseau, *AGISSENT, *PAGES]), encoding="utf-8")
         r = subprocess.run(["lychee", "--config", str(RACINE / "config/lychee.toml"), "--dump",
                             *(x for m in motifs for x in ("--exclude", m)), str(page)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     vus = {l.split(" ")[0] for l in r.stdout.splitlines()}
     if r.returncode or not vus:
         erreurs.append(f"lychee --dump : code {r.returncode}, {r.stderr.strip()[:200]}")
-    erreurs += [f"non exclue de lychee : {u}" for u in AGISSENT if u in vus]
+    erreurs += [f"non exclue de lychee : {u}" for u in [reseau, *AGISSENT] if u in vus]
     erreurs += [f"page ordinaire écartée de lychee : {u}" for u in PAGES if u not in vus]
+    # Unlighthouse ne compare que le chemin et ses paramètres, avec le moteur de JavaScript
+    script = ("const c = (await import(process.argv[1])).default.scanner.exclude; const l = JSON.parse(process.argv[2]);"
+              "console.log(JSON.stringify(l.filter(u => c.some(m => m.test(u)))))")
+    chemins = [u.removeprefix(B) for u in AGISSENT + PAGES]
+    r = subprocess.run(["node", "--input-type=module", "-e", script, str(RACINE / "config/unlighthouse.config.mjs"), json.dumps(chemins)],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if r.returncode or json.loads(r.stdout) != chemins[:len(AGISSENT)]:
+        erreurs.append(f"Unlighthouse : code {r.returncode}, écartées {r.stdout.strip()} {r.stderr.strip()[:200]}")
     return erreurs
 
 
@@ -112,10 +122,12 @@ def controle_resume_sans_adresses_action():
 
 def controle_liens_formulaires_et_robots():
     """Adresse d'envoi d'un formulaire, refus d'un autre site au robot : à vérifier, pas cassés. Restent cassés : une
-    vraie 404, un refus du site à ses propres pages, une adresse de formulaire visée aussi par un lien ou ouverte en GET."""
+    vraie 404, un refus du site à ses propres pages, une adresse de formulaire visée aussi par un lien ou ouverte en GET, ou
+    dont le serveur ne répond pas, un fichier absent d'un hébergement de fichiers (403 pour tout le monde)."""
     erreurs = []
     p, q = B + "/produit", B + "/autre"
-    en_erreur = [lien(B + "/localization", 404), lien(B + "/contact#formulaire", 404), lien(B + "/recherche", 404), lien(B + "/commande", 405),
+    injoignable, fichier = "https://formulaire.invalid/envoi", "https://seau.s3.eu-west-3.amazonaws.com/notice.pdf"
+    en_erreur = [lien(injoignable), lien(fichier, 403), lien("https://faux-amazonaws.com/x", 403), lien(B + "/localization", 404), lien(B + "/contact#formulaire", 404), lien(B + "/recherche", 404), lien(B + "/commande", 405),
                  lien(B + "/compte", 403), lien("http://127.0.0.2/compte", 406), lien("http://127.0.0.2/prive", 401), lien("http://127.0.0.2/perdue", 404)]
     cartes = {"error_map": {p: [{**l, "status": {**l["status"], "text": "Rejected status code: refusé"}} for l in en_erreur],
                             q: [{**l, "status": {**l["status"], "text": "Error (cached)"}} for l in en_erreur]}}
@@ -126,13 +138,14 @@ def controle_liens_formulaires_et_robots():
         if B + "/localization" not in casses or verifier.count("http://127.0.0.2/compte") != 2:
             erreurs.append(f"sans inventaire : cassés {casses}, à vérifier {verifier}")
         inventaire.ecrire_csv(_dossier(d, "inventaire") / "formulaires.csv", [
-            {"page": p, "adresse": B + a, "methode": m} for a, m in (("/localization", "POST"), ("/contact", "POST"), ("/recherche", "GET"), ("/commande", "POST"))],
+            {"page": p, "adresse": a, "methode": m} for a, m in ((B + "/localization", "POST"), (B + "/contact", "POST"), (B + "/recherche", "GET"),
+                                                                 (B + "/commande", "POST"), (injoignable, "POST"))],
             ["page", "adresse", "methode"])
         inventaire.ecrire_csv(Path(d) / "inventaire/liens.csv", [{"source": q, "cible": B + "/commande"}], ["source", "cible"])
         r, casses, verifier = resumer(dossier, **cartes)
-        attendus = {B + "/recherche", B + "/commande", B + "/compte", "http://127.0.0.2/perdue"}
-        a_verifier = {B + "/localization", B + "/contact#formulaire", "http://127.0.0.2/compte", "http://127.0.0.2/prive"}
-        if set(casses) != attendus or set(verifier) != a_verifier or r["liens_casses"] != 4 or r["a_verifier_navigateur"] != 4:
+        attendus = {B + "/recherche", B + "/commande", B + "/compte", "http://127.0.0.2/perdue", injoignable, fichier}
+        a_verifier = {B + "/localization", B + "/contact#formulaire", "http://127.0.0.2/compte", "http://127.0.0.2/prive", "https://faux-amazonaws.com/x"}
+        if set(casses) != attendus or set(verifier) != a_verifier or r["liens_casses"] != 6 or r["a_verifier_navigateur"] != 5:
             erreurs.append(f"cassés {sorted(set(casses))}, à vérifier {sorted(set(verifier))}")
         if r["a_verifier_par_famille"].get(liens_resume.FORMULAIRE) != 2:
             erreurs.append(f"familles : {r['a_verifier_par_famille']}")
@@ -148,6 +161,15 @@ def controle_liens_formulaires_et_robots():
         if s.sections[0][1].count("/perdue</a>") != 1:
             erreurs.append(f"synthèse : {s.sections[0][1].count('/perdue</a>')} lignes pour un même lien")
     return erreurs
+
+
+def controle_formulaires_d_une_page():
+    """Adresse et méthode d'envoi de chaque formulaire, boutons qui envoient ailleurs compris ; hors formulaire : GET."""
+    a = inventaire.AnalyseurPage()
+    a.feed('<form method=post action=/a><button formaction=/b></button><input type=submit formaction=/c formmethod=get></form>'
+           '<button formaction=/d></button><form action=/e></form><form method=POST></form>')
+    attendu = [("/a", "POST"), ("/b", "POST"), ("/c", "GET"), ("/d", "GET"), ("/e", "GET")]
+    return [] if a.formulaires == attendu else [f"relevés : {a.formulaires}"]
 
 
 @contextlib.contextmanager
@@ -188,9 +210,9 @@ def _dossier(*parties):
 
 
 def controle_images_pesees_comme_la_page_les_demande():
-    """Poids de la taille et du format envoyés à un navigateur, un fichier compté une fois ; images du seul sitemap à
-    part ; poids inconnu dit, pas compté 0."""
-    pages = {"/": ["/cdn/shop/files/a.jpg?v=1&width=300", "/cdn/shop/files/sans-poids.png?width=300", "/perdue.png", "data:image/gif;base64,R0lG"],
+    """Poids de la taille et du format envoyés à un navigateur, un fichier compté une fois, avec la page qui le demande
+    dans cette taille ; images du seul sitemap à part ; poids inconnu dit, pas compté 0."""
+    pages = {"/": ["/cdn/shop/files/a.jpg?v=1&width=300", "/cdn/shop/files/a.jpg?height=80", "/cdn/shop/files/sans-poids.png?width=300", "/perdue.png", "data:image/gif;base64,R0lG"],
              "/b": ["/cdn/shop/files/a.jpg?v=1&width=600", "/logo.png"]}
 
     def reponse(chemin, requete):
@@ -209,7 +231,8 @@ def controle_images_pesees_comme_la_page_les_demande():
         octets = {"v=1&width=300": 3000, "v=1&width=600": 6000, "width=300": 3000}.get(parametres, 90000)
         if "image/webp" not in requete.headers.get("Accept", ""):
             octets *= 3   # format ancien, pour qui n'annonce pas mieux
-        return 200, {"Content-Type": "image/webp", **({"Content-Length": None} if "sans-poids" in fichier or "muette" in fichier else {})}, b"x" * octets
+        annonce = {"Content-Length": None} if "muette" in fichier else {"Content-Length": "0"} if "sans-poids" in fichier and requete.command == "HEAD" else {}
+        return 200, {"Content-Type": "image/webp", **annonce}, b"x" * octets
 
     with serveur(reponse) as (port, _), tempfile.TemporaryDirectory() as d:
         racine = f"http://127.0.0.1:{port}"
@@ -223,7 +246,7 @@ def controle_images_pesees_comme_la_page_les_demande():
         r = json.loads((Path(d) / "resume.json").read_text(encoding="utf-8"))
         with open(Path(d) / "medias.csv", encoding="utf-8") as f:
             medias = {l["url"].removeprefix(racine): (l["octets"], l["premiere_page"].removeprefix(racine)) for l in csv.DictReader(f)}
-    attendus = {"/cdn/shop/files/a.jpg?v=1&width=600": ("6000", "/"), "/cdn/shop/files/sans-poids.png?width=300": ("3000", "/"),
+    attendus = {"/cdn/shop/files/a.jpg?v=1&width=600": ("6000", "/b"), "/cdn/shop/files/sans-poids.png?width=300": ("3000", "/"),
                 "/perdue.png": ("", "/"), "/logo.png": ("90000", "/b"), "/cdn/shop/files/jamais-affichee.jpg?v=2": ("90000", "sitemap"),
                 "/cdn/shop/files/muette.jpg?v=2": ("", "sitemap")}
     erreurs = [] if medias == attendus else [f"medias.csv : {medias}"]
@@ -240,8 +263,9 @@ def controle_images_pesees_comme_la_page_les_demande():
         fichiers = {inventaire.fichier_image(u) for u in adresses}
         if len(fichiers) != nombre:
             erreurs.append(f"{len(fichiers)} fichier(s) au lieu de {nombre} : {adresses}")
-    largeurs = [inventaire.largeur_demandee("https://x.example/a.jpg" + q) for q in ("?w=640", "?resize=300%2C200&ssl=1", "?fit=1024,683", "?v=3", "")]
-    if largeurs != [640, 300, 1024, float("inf"), float("inf")]:
+    largeurs = [inventaire.largeur_demandee("https://x.example/a.jpg" + q) for q in (
+        "?w=640", "?resize=300%2C200&ssl=1", "?fit=1024,683", "?height=80", "?height=80&Width=1200", "?v=3", "")]
+    if largeurs != [640, 300, 1024, 80, 1200, float("inf"), float("inf")]:
         erreurs.append(f"largeurs demandées : {largeurs}")
     return erreurs
 
@@ -285,7 +309,7 @@ def controle_resume_accessibilite():
     lu = {c: r[c] for c in ("pages_testees", "pages_en_echec", "pages_sans_probleme", "textes_masques")} | {c: r["par_impact"][c] for c in ("grave", "à vérifier")}
     attendu = {"pages_testees": 4, "pages_en_echec": 1, "pages_sans_probleme": 2, "textes_masques": 2, "grave": 1, "à vérifier": 3}
     return ([] if lu == attendu else [f"résumé : {lu}"]) + [f"synthèse : « {v} » absent" for v in (
-        "1 problèmes relevés et 3 points à vérifier ; 2 pages sans problème détecté, 1 pages non testées", "2 texte(s) qui n'apparaissent qu'au défilement") if v not in texte]
+        "1 problèmes relevés et 3 points à vérifier ; 2 pages sans problème détecté, 1 pages non testées", "2 texte(s) presque transparents au moment du test") if v not in texte]
 
 
 def controle_h1_alt_et_listes():

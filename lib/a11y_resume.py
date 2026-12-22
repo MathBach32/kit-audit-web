@@ -30,7 +30,7 @@ IMPACTS_FR = {"critical": "critique", "serious": "grave", "moderate": "modéré"
 # De même, les cas qu'axe n'a pas pu trancher (needsFurtherReview : texte sur une image, éléments
 # superposés, flèche décorative) : pa11y les remonte comme des erreurs, ce ne sont pas des défauts
 # constatés. lib/pa11y-runner-kit.js y range aussi le contraste d'un texte encore presque transparent
-# (masque : il n'apparaît qu'au défilement).
+# (masque : il n'apparaît sans doute qu'au défilement).
 REGLES_INFORMATIVES = {"frame-tested"}
 
 

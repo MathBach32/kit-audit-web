@@ -45,6 +45,8 @@ FORMULAIRE = "adresses d'envoi de formulaire (essayer le formulaire)"
 # Codes par lesquels un autre site refuse un robot (accès réservé, interdit, format non accepté) alors qu'un
 # navigateur obtient la page. Un tel refus du site audité à un lien de ses propres pages reste un lien cassé.
 REFUS_ROBOT = {401, 403, 406}
+# Hébergements de fichiers : ils répondent 403 à tout le monde pour un fichier absent ou privé, qui reste un lien cassé.
+STOCKAGES = re.compile(r"(^|\.)(amazonaws\.com|cloudfront\.net|storage\.googleapis\.com|digitaloceanspaces\.com)$", re.I)
 # Liens internes distincts refusés (429, 503) à partir desquels on conclut à un blocage du poste par le
 # pare-feu de l'hébergeur (des dizaines d'adresses d'un coup), et non à une ressource qui refuse
 # toujours les robots (une ou deux adresses) : les pages concernées sont alors à vérifier de nouveau.
@@ -61,16 +63,17 @@ def refus_temporaire(code):
     return 300 <= code < 400 or code in (429, 503)
 
 
-def refus_robot(code):
+def refus_robot(code, lien):
+    """Code par lequel un site refuse un robot, sauf d'un hébergement de fichiers (STOCKAGES)."""
     try:
-        return int(code) in REFUS_ROBOT
+        return int(code) in REFUS_ROBOT and not STOCKAGES.search(urllib.parse.urlsplit(lien).hostname or "")
     except (TypeError, ValueError):
         return False
 
 
 def adresses_formulaires(dossier):
     """Adresses où des formulaires s'envoient (POST) et qu'aucun lien ne vise, d'après bin/inventaire ; vide sans lui.
-    lychee les demande en GET, comme un lien, et reçoit souvent une erreur (404, 405…) qui ne dit rien du formulaire.
+    lychee les demande en GET, comme un lien, et reçoit souvent un code d'erreur (404, 405…) qui ne dit rien du formulaire.
     Un formulaire en GET (recherche) s'ouvre, lui, à cette adresse même : son erreur est réelle."""
     def colonnes(nom, *champs):
         try:
@@ -185,9 +188,9 @@ def principal(dossier, site):
         l["detail"] = details[l["lien"], l["code"]]
         if refus_temporaire(l["code"]):
             refus.append({**l, "nature": "refus temporaire", "famille": REFUS_TEMPORAIRE})
-        elif l["lien"].split("#")[0] in formulaires:
+        elif l["code"] and l["lien"].split("#")[0] in formulaires:   # sans code, le serveur n'existe pas ou ne répond pas : cassé
             autres.append({**l, "nature": "formulaire", "famille": FORMULAIRE})
-        elif not l["interne"] and refus_robot(l["code"]):
+        elif not l["interne"] and refus_robot(l["code"], l["lien"]):
             autres.append({**l, "nature": "refus au robot"})
         else:
             casses.append(l)

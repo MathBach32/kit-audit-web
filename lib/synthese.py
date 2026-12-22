@@ -474,7 +474,7 @@ class Synthese:
             contenu += ('<p class="petit">« À vérifier » : contenus intégrés (vidéos, publicités, formulaires externes) '
                         "que le test n'a pas pu analyser, ou cas qu'axe n'a pas pu trancher (texte sur une image, éléments "
                         "superposés"
-                        + (f", {r['textes_masques']} texte(s) qui n'apparaissent qu'au défilement" if r.get("textes_masques") else "")
+                        + (f", {r['textes_masques']} texte(s) presque transparents au moment du test (sans doute affichés au défilement)" if r.get("textes_masques") else "")
                         + ") ; ce n'est pas un défaut en soi, mais un point à regarder.</p>")
         graves =r["par_impact"].get("critique", 0) + r["par_impact"].get("grave", 0)
         couleur = "vert" if graves == 0 else "rouge" if r["par_impact"].get("critique", 0) else "orange"

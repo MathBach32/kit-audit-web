@@ -154,6 +154,8 @@ class AnalyseurPage(HTMLParser):
         elif self._h and tag == self._h[0]:
             self.titres.append((self._h[0], re.sub(r"\s+", " ", self._h[1]).strip()))
             self._h = None
+        elif tag == "form":
+            self._methode = "GET"
 
     def handle_data(self, data):
         if self._dans_title:
@@ -191,10 +193,10 @@ def fichier_image(u):
 
 
 def largeur_demandee(u):
-    """Largeur demandée au serveur d'images (Shopify : width ; WordPress.com : w, resize, fit), infinie sans
-    paramètre de taille : c'est alors le fichier d'origine."""
-    parametres = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query))
-    for nom in ("width", "w", "resize", "fit"):
+    """Largeur demandée au serveur d'images (Shopify : width ; WordPress.com : w, resize, fit), la hauteur à défaut ;
+    infinie sans paramètre de taille : c'est alors le fichier d'origine."""
+    parametres = {n.lower(): v for n, v in urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query)}
+    for nom in ("width", "w", "resize", "fit", "height", "h"):
         m = re.match(r"\d+", parametres.get(nom, ""))
         if m:
             return int(m.group())
@@ -202,7 +204,7 @@ def largeur_demandee(u):
 
 
 def images_a_peser(images_pages, images_sitemap):
-    """{adresse à peser : première page qui l'affiche, ou « sitemap »}, un fichier compté une fois. images_pages : liste
+    """{adresse à peser : première page qui la demande, ou « sitemap »}, un fichier compté une fois. images_pages : liste
     de (adresse, page) dans l'ordre des pages ; un fichier demandé en plusieurs tailles est pesé dans la plus grande."""
     fichiers = {}
     for adresse, page in images_pages:
@@ -210,7 +212,7 @@ def images_a_peser(images_pages, images_sitemap):
         if not connue:
             fichiers[fichier_image(adresse)] = [adresse, page]
         elif largeur_demandee(adresse) > largeur_demandee(connue[0]):
-            connue[0] = adresse
+            connue[:] = [adresse, page]
     for adresse in images_sitemap:
         fichiers.setdefault(fichier_image(adresse), [adresse, "sitemap"])
     return {adresse: page for adresse, page in fichiers.values()}
@@ -218,11 +220,11 @@ def images_a_peser(images_pages, images_sitemap):
 
 def peser(u, telecharger=True):
     """(statut, octets, type) d'une image, telle que le serveur l'envoie à un navigateur ; octets None si le poids reste
-    inconnu. Le serveur qui refuse HEAD ou n'y annonce pas de poids est interrogé en GET (telecharger)."""
+    inconnu. Le serveur qui refuse HEAD ou n'y annonce pas de poids (ou 0) est interrogé en GET (telecharger)."""
     entetes = {"Accept": ACCEPT_IMAGE}
     statut, _, _, h = recuperer(u, "HEAD", delai=20, entetes=entetes)
     h = {k.lower(): v for k, v in h.items()}
-    octets = int(h["content-length"]) if h.get("content-length", "").isdigit() else None
+    octets = int(h["content-length"]) or None if h.get("content-length", "").isdigit() else None
     if telecharger and (statut in (403, 405, 501) or (statut == 200 and octets is None)):
         statut, _, corps, h = recuperer(u, delai=20, entetes=entetes)
         h, octets = {k.lower(): v for k, v in h.items()}, len(corps)
