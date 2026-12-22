@@ -249,7 +249,7 @@ def pour(url):
 
 
 def non_reconnue(obtenues, refusees):
-    """Vrai si le site ne reconnaît pas la signature : refusees pages en 429, qui en redemandent une malgré celle envoyée, face
+    """Vrai si le site ne reconnaît pas la signature : refusees refus en 429, qui en redemandent une malgré celle envoyée, face
     aux pages obtenues avec elle. De rares refus parmi beaucoup de pages obtenues ont une autre raison (limite propre à
     une adresse), et quelques pages sont servies à tout robot, signé ou non."""
     return obtenues < 20 * refusees

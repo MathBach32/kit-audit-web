@@ -180,20 +180,22 @@ def suite_de_liste(u, connues):
     """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
     première, ce que Google admet pour une pagination. La première page doit être connue (connues : adresses normalisées
     de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme index.php?page=2 ou /page/2024/.
-    ?page=1, elle, double la première page ; ?p= est l'identifiant d'un article WordPress."""
+    ?page=1, elle, double la première page, sauf si ?page=0 existe : Drupal numérote à partir de 0. ?p= est l'identifiant
+    d'un article WordPress."""
     p = urllib.parse.urlsplit(u)
     parametres = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
     autres = [(n, v) for n, v in parametres if n.lower() not in PAGINATION]
     dossier = re.fullmatch(r"(.*/)page/([0-9]{1,3})/?", p.path)
     numeros = [v for n, v in parametres if n.lower() in PAGINATION] + ([dossier[2]] if dossier else [])
-    if not any(re.fullmatch("[0-9]{1,6}", v) and int(v) > 1 for v in numeros):
+    numero = max((int(v) for v in numeros if re.fullmatch("[0-9]{1,6}", v)), default=0)
+    if not numero or not dossier and not autres and re.search(r"\.(php|aspx?|jsp|cgi|pl)$", p.path, re.I):
         return False
-    if not dossier and not autres and re.search(r"\.(php|aspx?|jsp|cgi|pl)$", p.path, re.I):
-        return False
-    chemin = dossier[1] if dossier else p.path
-    premieres = [p._replace(path=c, query=urllib.parse.urlencode(q)).geturl() for c in (chemin.rstrip("/"), chemin.rstrip("/") + "/")
-                 for q in (autres, [*autres, ("page", "1")], [*autres, ("paged", "1")])]
-    return any(normaliser(x) in connues for x in premieres)
+    chemin = (dossier[1] if dossier else p.path).rstrip("/")
+
+    def connue(*page):
+        return any(normaliser(p._replace(path=c, query=urllib.parse.urlencode([*autres, *page])).geturl()) in connues for c in (chemin, chemin + "/"))
+
+    return connue(("page", "0")) or numero > 1 and (connue() or connue(("page", "1")) or connue(("paged", "1")))
 
 
 def recherche_interne(u):
@@ -224,7 +226,8 @@ def reglage(nom, defaut):
         return defaut
 
 
-def crawler(urls, sortie, dossier, max_pages, suivre):
+def crawler(urls, sortie, dossier, max_pages, suivre, signees=0):
+    """Une passe de Scrapy, dans son propre processus. signees : pages déjà obtenues avec la signature par les précédentes."""
     sortie.unlink(missing_ok=True)
     # advertools passe les adresses à Scrapy jointes par des virgules puis les redécoupe : encoder les virgules
     adv.crawl([u.replace(",", "%2C") for u in urls], str(sortie), follow_links=suivre, allowed_domains=domaines_autorises(urls[0]),
@@ -244,6 +247,7 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
                   "CONCURRENT_REQUESTS": int(reglage("SEO_SIMULTANEES", 4)),
                   "RETRY_HTTP_CODES": "500,502,503,504,522,524,408",
                   "KIT_MARQUE_RENONCE": str(dossier / RENONCE),   # exploration arrêtée par les refus
+                  "KIT_SIGNEES": signees,
                   **{f"KIT_{nom}": os.environ[f"KIT_SEO_{nom}"] for nom in ("REFUS_MAX", "ATTENTE_MAX", "ATTENTE_TOTALE", "ATTENTE_DEFAUT")
                      if os.environ.get(f"KIT_SEO_{nom}")},
                   "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
@@ -401,22 +405,29 @@ def fusionner(nouvelles, anciennes):
     return tout.drop(columns="_ancienne"), tout[tout["_ancienne"]].drop(columns="_ancienne")
 
 
-def limiteur_de_robots(nouvelles, toutes, depart):
+def signees_obtenues(t):
+    """(lignes dont la requête est partie signée, nombre de pages obtenues ainsi)."""
+    signees = colonne(t, "kit_signee").map(lambda v: v is True or v == 1).astype(bool)   # vrai, 1.0 ou vide, selon les passes
+    return signees, int((signees & ~t["status"].map(refusee)).sum())
+
+
+def limiteur_de_robots(nouvelles, toutes, depart, renonce=False):
     """Ce que les refus (429) disent de la signature de robot, pour resume.json. Un limiteur qui en demande une (Web Bot Auth,
     en-tête Accept-Signature ; Cloudflare, Shopify) ne cède ni à l'attente ni à une allure plus lente : cause propre dans
     le diagnostic (lib/diagnostic.py), selon que l'audit n'en avait pas (lib/signature.py), que le site ne l'a pas
     reconnue, ou qu'elle n'est pas partie (expirée, autre nom d'hôte). nouvelles : lignes de cette exploration ; toutes :
-    les mêmes, complétées par la précédente."""
+    les mêmes, complétées par la précédente ; renonce : l'exploration s'est arrêtée sur des refus d'affilée, dont le relevé
+    ne garde que quelques lignes, si bien que leur nombre ne dit plus rien."""
     def demandent(t):   # lignes refusées par un limiteur qui demande une signature
         entete = colonne(t, "resp_headers_Accept-Signature").astype(str)
         return (t["status"].map(entier) == 429) & entete.str.contains("web-bot-auth", case=False)
 
     resume, refus = {}, demandent(nouvelles)
-    signees = colonne(nouvelles, "kit_signee").map(lambda v: v is True or v == 1).astype(bool)
-    obtenues, refusees = int((signees & ~nouvelles["status"].map(refusee)).sum()), int((signees & refus).sum())
+    signees, obtenues = signees_obtenues(nouvelles)
+    refusees = int((signees & refus).sum())
     if signees.any():
         resume["signature_robots_envoyee"] = True
-    if refusees and signature.non_reconnue(obtenues, refusees):
+    if refusees and (renonce or signature.non_reconnue(obtenues, refusees)):
         resume.update(signature_robots_demandee=True, signature_robots_refusee=True)
         print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
               "mal recopiée, révoquée ou créée pour un autre domaine")
@@ -502,7 +513,7 @@ def principal(url, dossier, max_pages=2000):
         if not urls:
             return False
         vus.update(urls)  # jamais redemandées, même si la réponse porte une autre adresse
-        c = crawler(urls, d / f"{nom}.jsonl", d, budget, suivre)
+        c = crawler(urls, d / f"{nom}.jsonl", d, budget, suivre, sum(signees_obtenues(x)[1] for x in cadres))
         if c.empty:
             return False
         c["source"], c["url_n"] = source, c["url"].map(normaliser)
@@ -592,7 +603,7 @@ def principal(url, dossier, max_pages=2000):
         code = entier(statut)
         return code in (0, 429) or (code == 503 and limite)
 
-    resume.update(limiteur_de_robots(nouvelles, df, depart))
+    resume.update(limiteur_de_robots(nouvelles, df, depart, renonce))
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
