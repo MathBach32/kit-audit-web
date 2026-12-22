@@ -138,7 +138,8 @@ class AttenteRetryAfter:
             self.serie.add(request.url)
             redemandee = b"web-bot-auth" in b",".join(response.headers.getlist(b"Accept-Signature")).lower()
             # refus d'affilée, et non pages refusées : c'est la même page qui est redemandée après chaque attente
-            mal_signee = signee and response.status == 429 and redemandee and non_reconnue(self.signees, self.successifs)
+            malgre_signature = signee and response.status == 429 and redemandee
+            mal_signee = malgre_signature and non_reconnue(self.signees, self.successifs)
             refus_max = min(self.refus_max, REFUS_SIGNEE) if mal_signee else self.refus_max
             if ((self.successifs > refus_max and len(self.serie) > 1 and (tentatives >= 1 or mal_signee))
                     or self.cumul >= self.attente_totale):
@@ -146,9 +147,9 @@ class AttenteRetryAfter:
                 logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
                                "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)
                 self.stats.set_value("kit/renonce", True)
-                if self.marque:
+                if self.marque:   # « signature » : arrêt dû à des refus d'affilée, le dernier malgré la signature envoyée
                     with open(self.marque, "w", encoding="utf-8") as f:
-                        f.write(f"{response.status} {request.url}\n")
+                        f.write(f"{response.status} {request.url}\n" + "signature\n" * (malgre_signature and self.successifs > refus_max))
                 return self.abandon(request, response)
             if tentatives >= refus_max:
                 logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)

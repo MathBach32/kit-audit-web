@@ -176,12 +176,12 @@ def exclusions():
     return "|".join([*lire_liste(RACINE / "config/exclusions_pages.txt"), adresses_action().pattern])
 
 
-def suite_de_liste(u, connues):
+def suite_de_liste(u, statuts):
     """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
-    première, ce que Google admet pour une pagination. La première page doit être connue (connues : adresses normalisées
-    de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme index.php?page=2 ou /page/2024/.
-    ?page=1, elle, double la première page, sauf si ?page=0 existe : Drupal numérote à partir de 0. ?p= est l'identifiant
-    d'un article WordPress."""
+    première, ce que Google admet pour une pagination. La première page doit être connue, même refusée au robot (statuts :
+    code reçu par chaque adresse de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme
+    index.php?page=2 ou /page/2024/. ?page=1, elle, double la première page, sauf si ?page=0 est servie : Drupal numérote
+    à partir de 0. ?p= est l'identifiant d'un article WordPress."""
     p = urllib.parse.urlsplit(u)
     parametres = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
     autres = [(n, v) for n, v in parametres if n.lower() not in PAGINATION]
@@ -192,10 +192,10 @@ def suite_de_liste(u, connues):
         return False
     chemin = (dossier[1] if dossier else p.path).rstrip("/")
 
-    def connue(*page):
-        return any(normaliser(p._replace(path=c, query=urllib.parse.urlencode([*autres, *page])).geturl()) in connues for c in (chemin, chemin + "/"))
+    def codes(*page):   # reçus par cette page de la liste, avec et sans barre finale
+        return {statuts.get(normaliser(p._replace(path=c, query=urllib.parse.urlencode([*autres, *page])).geturl())) for c in (chemin, chemin + "/")} - {None}
 
-    return connue(("page", "0")) or numero > 1 and (connue() or connue(("page", "1")) or connue(("paged", "1")))
+    return 200 in codes(("page", "0")) or numero > 1 and bool(codes() or codes(("page", "1")) or codes(("paged", "1")))
 
 
 def recherche_interne(u):
@@ -411,13 +411,13 @@ def signees_obtenues(t):
     return signees, int((signees & ~t["status"].map(refusee)).sum())
 
 
-def limiteur_de_robots(nouvelles, toutes, depart, renonce=False):
+def limiteur_de_robots(nouvelles, toutes, depart, arret=False):
     """Ce que les refus (429) disent de la signature de robot, pour resume.json. Un limiteur qui en demande une (Web Bot Auth,
     en-tête Accept-Signature ; Cloudflare, Shopify) ne cède ni à l'attente ni à une allure plus lente : cause propre dans
     le diagnostic (lib/diagnostic.py), selon que l'audit n'en avait pas (lib/signature.py), que le site ne l'a pas
     reconnue, ou qu'elle n'est pas partie (expirée, autre nom d'hôte). nouvelles : lignes de cette exploration ; toutes :
-    les mêmes, complétées par la précédente ; renonce : l'exploration s'est arrêtée sur des refus d'affilée, dont le relevé
-    ne garde que quelques lignes, si bien que leur nombre ne dit plus rien."""
+    les mêmes, complétées par la précédente ; arret : l'exploration s'est arrêtée sur de tels refus d'affilée, malgré la
+    signature (.renonce) ; le relevé n'en garde que quelques lignes, si bien que leur nombre ne dit plus rien."""
     def demandent(t):   # lignes refusées par un limiteur qui demande une signature
         entete = colonne(t, "resp_headers_Accept-Signature").astype(str)
         return (t["status"].map(entier) == 429) & entete.str.contains("web-bot-auth", case=False)
@@ -427,7 +427,7 @@ def limiteur_de_robots(nouvelles, toutes, depart, renonce=False):
     refusees = int((signees & refus).sum())
     if signees.any():
         resume["signature_robots_envoyee"] = True
-    if refusees and (renonce or signature.non_reconnue(obtenues, refusees)):
+    if arret or refusees and signature.non_reconnue(obtenues, refusees):
         resume.update(signature_robots_demandee=True, signature_robots_refusee=True)
         print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
               "mal recopiée, révoquée ou créée pour un autre domaine")
@@ -603,7 +603,8 @@ def principal(url, dossier, max_pages=2000):
         code = entier(statut)
         return code in (0, 429) or (code == 503 and limite)
 
-    resume.update(limiteur_de_robots(nouvelles, df, depart, renonce))
+    arret_signature = renonce and "signature" in (d / RENONCE).read_text(encoding="utf-8").splitlines()
+    resume.update(limiteur_de_robots(nouvelles, df, depart, arret_signature))
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
@@ -613,9 +614,12 @@ def principal(url, dossier, max_pages=2000):
             u, etapes = redirige[u], etapes + 1
         return u
     statuts = dict(zip(df["url_n"], df["status"].fillna(0).astype(int)))
+    ecritures = defaultdict(list)   # telles que les pages les écrivent (paramètres non triés), pour bin/liens
+    for lien in sorted({x.split("#")[0] for v in colonne(df, "links_url") for x in morceaux(v)}):
+        ecritures[normaliser(lien)].append(lien)
     redirections = [{"adresse": u, "code": statuts.get(u, ""), "vers": v, "destination_finale": finale_de(u),
-                     "code_final": statuts.get(finale_de(u), "")} for u, v in redirige.items()]
-    pd.DataFrame(redirections, columns=["adresse", "code", "vers", "destination_finale", "code_final"]).to_csv(
+                     "code_final": statuts.get(finale_de(u), ""), "ecritures": " ".join(ecritures.get(u, []))} for u, v in redirige.items()]
+    pd.DataFrame(redirections, columns=["adresse", "code", "vers", "destination_finale", "code_final", "ecritures"]).to_csv(
         d / "redirections.csv", index=False)
     type_contenu = colonne(df, "resp_headers_Content-Type").fillna("").astype(str)
     est_redirection = df["status"].fillna(0).astype(int).between(300, 399)

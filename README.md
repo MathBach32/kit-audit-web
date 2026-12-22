@@ -252,7 +252,9 @@ déconnexion) sont listées dans [`config/adresses_action.txt`](config/adresses_
 l'exploration, ni la vérification des liens, ni Unlighthouse quand il explore lui-même le site ne les
 ouvrent. Sur une boutique Shopify, chacune créerait un panier ou une commande en attente. La
 vérification des liens et les listes de pages écartent aussi les adresses que l'exploration a vues
-rediriger vers l'une d'elles, telles que les pages les écrivent (relevées par `bin/inventaire`).
+rediriger vers l'une d'elles, sous toutes les écritures qu'en ont les pages. S'il y en a trop pour
+lychee, `bin/liens` s'arrête avant d'ouvrir quoi que ce soit et demande d'ajouter à cette liste une
+expression qui les désigne toutes.
 
 Chaque constat porte un code du catalogue [`config/problemes.csv`](config/problemes.csv) : libellé,
 catégorie, gravité (haute, moyenne, basse), explication et correction en langage courant. La

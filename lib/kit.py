@@ -461,11 +461,9 @@ def _principal(argv):
         print(retenir(argv[2], argv[3], argv[4]))
         return 0
     if len(argv) == 3 and argv[1] == "pages":
-        from liens_resume import forme, redirigees   # import tardif : liens_resume se sert lui-même de ce module
-        vers_action = redirigees(os.path.dirname(argv[2]))
-        for u in lire_liste(argv[2]):
-            if est_page(u) and forme(u) not in vers_action:
-                print(u)
+        from liens_resume import sans_action   # import tardif : liens_resume se sert lui-même de ce module
+        for u in sans_action(filter(est_page, lire_liste(argv[2])), os.path.dirname(argv[2])):
+            print(u)
         return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}
     if len(argv) != 3 or argv[1] not in commandes:

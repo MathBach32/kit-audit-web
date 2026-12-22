@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SIM32 (EURL SERVICES INFORMATIQUES MIELAN 32) <https://sim32.fr>
 # Sous licence EUPL v. 1.2 — dépôt d'origine : https://github.com/MathBach32/kit-audit-web
 # SPDX-License-Identifier: EUPL-1.2
-"""Contrôles des fonctions du kit une à une, sans site témoin ni navigateur, sur le poste seul (une vingtaine de secondes).
+"""Contrôles des fonctions du kit une à une, sans site témoin ni navigateur, sur le poste seul (une trentaine de secondes).
 
   python3 tests/unites.py [MOTIF]     (MOTIF : ne lance que les contrôles dont le nom le contient)
 
@@ -11,6 +11,7 @@ tests/verifier.sh. Code de retour : 0 si conforme.
 import base64
 import contextlib
 import csv
+import hashlib
 import http.server
 import io
 import itertools
@@ -135,30 +136,91 @@ def controle_resume_sans_adresses_action():
 
 def controle_redirection_vers_une_action():
     """Adresse que l'exploration a vue rediriger, même en deux temps, vers un ajout au panier : écartée de lychee, qui suit les
-    redirections, sous toutes les écritures des pages (l'exploration en note une forme commune), et comptée avec les autres ;
-    les adresses voisines sont vérifiées."""
+    redirections, sous toutes les écritures des pages, notées par l'exploration ou, avant elle (version antérieure du kit),
+    par l'inventaire ; jamais reprise comme page ; comptée avec les autres. Les adresses voisines sont vérifiées."""
+    from w3lib.url import safe_url_string   # écriture que Scrapy donne d'un lien
     panier, commune = B + "/cart/add?id=1", seo_advertools.normaliser
     promo = [B + "/promo", B + "/promo#details", B + "/promo?"]
-    ecrites = [B + c for c in ("/offre?z=(1)&b=1,2", "/offre?q=mot%20cle#haut", "/%c3%a9t%c3%a9?q=[a|b]^{c}", "/été 1/", "/offre?x")]
-    voisines = [B + c for c in ("/ancienne", "/promo-2027", "/promo?x=1", "/offre?z=(1)&b=1", "/offre")]
+    ecrites = [B + c for c in ("/offre?z=(1)&b=1,2", "/offre?q=mot%20cle#haut", "/%c3%a9t%c3%a9?q=[a|b]^{c}", "/été 1/", "/offre?x",
+                               "/lot[1]{2}`3|4^5?z=[1]{2}`3|4^5\\6'7&a=1", "/lot]1")]
+    voisines = [B + c for c in ("/ancienne", "/promo-2027", "/promo?x=1", "/offre?z=(1)&b=1", "/offre", "/lot")]
     erreurs = []
     with tempfile.TemporaryDirectory() as d:
-        inventaire.ecrire_csv(_dossier(d, "seo") / "redirections.csv", [
-            *({"adresse": commune(u), "vers": panier, "destination_finale": panier} for u in ecrites),
-            {"adresse": B + "/promo", "vers": commune(ecrites[0]), "destination_finale": panier},
-            {"adresse": B + "/ancienne", "vers": B + "/nouvelle", "destination_finale": B + "/nouvelle"}], ["adresse", "vers", "destination_finale"])
         dossier = _dossier(d, "liens")
-        for avec_inventaire in (False, True):   # sans lui, les écritures des pages ne sont pas connues
-            if avec_inventaire:
+        for source in ("", "exploration", "inventaire"):   # sans aucune, les écritures des pages ne sont pas connues
+            champs = ["adresse", "vers", "destination_finale"] + ["ecritures"] * (source == "exploration")
+            lignes = [*({"adresse": commune(u), "vers": panier, "destination_finale": panier, "ecritures": safe_url_string(u).split("#")[0]} for u in ecrites),
+                      {"adresse": B + "/promo", "vers": commune(ecrites[0]), "destination_finale": panier, "ecritures": ""},
+                      {"adresse": B + "/ancienne", "vers": B + "/nouvelle", "destination_finale": B + "/nouvelle", "ecritures": B + "/ancienne"}]
+            inventaire.ecrire_csv(_dossier(d, "seo") / "redirections.csv", lignes, champs)
+            if source == "inventaire":
                 inventaire.ecrire_csv(_dossier(d, "inventaire") / "liens.csv", [{"cible": inventaire.absolue(u, B + "/")} for u in ecrites + voisines], ["cible"])
             r = subprocess.run(["python", "-m", "liens_resume", "redirections", str(dossier)], capture_output=True, text=True)
-            vus = gardees_par_lychee(promo + voisines + ecrites * avec_inventaire, r.stdout.splitlines())
+            vus = gardees_par_lychee(promo + voisines + ecrites * bool(source), r.stdout.splitlines())
             if vus != set(voisines):
-                erreurs.append(f"lychee vérifierait {sorted(vus)} ({r.stderr[:200]})")
+                erreurs.append(f"écritures de « {source} » : lychee vérifierait {sorted(vus)} ({r.stderr[:200]})")
+        # deux adresses dont le début commun s'arrête au milieu d'un signe échappé (%5B, %5D)
+        lots = [B + "/lot?a=[1", B + "/lot?a=]1"]
+        inventaire.ecrire_csv(Path(d) / "seo/redirections.csv", [{"adresse": commune(u), "vers": panier, "destination_finale": "", "ecritures": safe_url_string(u)} for u in lots],
+                              ["adresse", "vers", "destination_finale", "ecritures"])
+        vus = gardees_par_lychee([*lots, B + "/lot"], liens_resume.motifs_redirigees(dossier))
+        if vus != {B + "/lot"}:
+            erreurs.append(f"signe échappé : lychee vérifierait {sorted(vus)}")
+        inventaire.ecrire_csv(Path(d) / "seo/redirections.csv", lignes, champs)
         exclus = [lien(ecrites[0]), lien(B + "/%C3%A9t%C3%A9%201/"), lien(panier), lien("https://www.facebook.com/x")]
         lu, casses, verifier = resumer(dossier, excluded_map={B + "/": exclus})
-    if (lu["adresses_action"], casses, verifier) != (3, [], ["https://www.facebook.com/x"]):
-        erreurs.append(f"résumé : {lu['adresses_action']}, {casses}, {verifier}")
+        if (lu["adresses_action"], casses, verifier) != (3, [], ["https://www.facebook.com/x"]):
+            erreurs.append(f"résumé : {lu['adresses_action']}, {casses}, {verifier}")
+        # pages à reprendre : refusées avant que l'exploration les voie rediriger, ou dont les liens ont été refusés
+        (dossier / "pages_non_verifiees.txt").write_text(f"{B}/promo\n{ecrites[3]}\n{panier}\n{B}/contact\n", encoding="utf-8")
+        resumer(dossier, error_map={p: [lien(f"{B}/{n}", 429) for n in range(9)] for p in (ecrites[4], panier, B + "/ancienne")})
+        if [*liens_resume.a_reverifier(dossier, B + "/")] != [B + "/contact", B + "/ancienne"]:
+            erreurs.append(f"pages à reprendre : {[*liens_resume.a_reverifier(dossier, B + '/')]}")
+    return erreurs
+
+
+def controle_releve_des_liens_sans_panier():
+    """bin/liens de bout en bout, en reprise, sur un serveur local : ni le lien ni la page que l'exploration a vus mener au panier
+    ne sont ouverts. Une adresse d'achat par produit : écartées ensemble, dans la limite de ce que lychee accepte ; au-delà,
+    arrêt avant d'ouvrir quoi que ce soit."""
+    def reponse(chemin, requete):
+        if chemin.startswith(("/acheter", "/promo")):
+            return 302, {"Location": "/cart/add?id=1"}, b""
+        corps = {"/": b'<a href="/ok">a</a> <a href="/acheter?z=1&amp;b=2">b</a>', "/ok": b"ok"}.get(chemin)
+        return (200, {"Content-Type": "text/html; charset=utf-8"}, corps) if corps else (404, {}, b"")
+
+    erreurs = []
+    with serveur(reponse) as (port, recus), tempfile.TemporaryDirectory() as d:
+        racine = f"http://127.0.0.1:{port}"
+
+        def relever(adresses):   # (code de retour, dernier message, chemins demandés)
+            recus.clear()
+            inventaire.ecrire_csv(_dossier(d, "seo") / "redirections.csv", [
+                {"adresse": seo_advertools.normaliser(u), "vers": racine + "/cart/add?id=1", "destination_finale": "", "ecritures": u} for u in adresses],
+                ["adresse", "vers", "destination_finale", "ecritures"])
+            r = subprocess.run([str(RACINE / "bin/liens"), racine + "/", "--dossier", d, "--reprendre"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            return r.returncode, r.stderr.strip(), {c for c, _ in recus}
+
+        dossier = _dossier(d, "liens")
+        (dossier / "pages.txt").write_text(f"{racine}/\n{racine}/promo\n", encoding="utf-8")
+        (dossier / "pages_non_verifiees.txt").write_text(f"{racine}/\n{racine}/promo\n", encoding="utf-8")
+        (dossier / "lychee.json").write_text(json.dumps({"total": 0, "unique": 0, "redirects": 0, "error_map": {racine + "/": [lien(racine + "/ok", 429)]}}), encoding="utf-8")
+        menent = [racine + "/acheter?z=1&b=2", racine + "/promo"]
+        code, dit, demandes = relever(menent)
+        if code or "/ok" not in demandes or [c for c in demandes if c.startswith(("/acheter", "/promo", "/cart"))]:
+            erreurs.append(f"reprise : code {code}, {sorted(demandes)}, {dit[-300:]}")
+        jeton = lambda n: hashlib.sha256(str(n).encode()).hexdigest()
+        n = liens_resume.VOLUME_MOTIFS // 160   # deux écritures par adresse, aucune partie commune : le pire cas pour lychee
+        produits = [f"{racine}/acheter?n={i}&jeton={jeton(i)}" for i in range(2 * n)]
+        (dossier / "pages_non_verifiees.txt").write_text(f"{racine}/\n", encoding="utf-8")
+        code, dit, demandes = relever(menent + produits[:n])
+        motifs = liens_resume.motifs_redirigees(dossier)
+        volume, vus = sum(map(len, motifs)), gardees_par_lychee([racine + "/ok", *produits[:n]], motifs)
+        if code or "/ok" not in demandes or not 0.9 * liens_resume.VOLUME_MOTIFS < volume <= liens_resume.VOLUME_MOTIFS or vus != {racine + "/ok"}:
+            erreurs.append(f"{n} adresses, {volume} signes : code {code}, {sorted(demandes)}, {len(vus)} gardées, {dit[-300:]}")
+        code, dit, demandes = relever(menent + produits)
+        if not code or "/ok" in demandes or "config/adresses_action.txt" not in dit:
+            erreurs.append(f"{2 * n} adresses : code {code}, {sorted(demandes)}, {dit[-300:]}")
     return erreurs
 
 
@@ -200,6 +262,14 @@ def controle_listes_de_pages():
         windows.write_text("\ufeffune\r\n  # note\r\n\r\n deux mots \r\n", encoding="utf-8", newline="")
         if lire_liste(windows) != ["une", "deux mots"]:
             erreurs.append(f"fichier de Windows : {lire_liste(windows)}")
+        fins = [windows]   # dernière ligne non terminée : lue comme les autres (bin/liens lit ainsi ses exclusions)
+        for n, texte in enumerate(("une\ndeux mots", "une\n\n  deux mots  ", "une\ndeux mots\n# fin", "# début\nune\ndeux mots\n  ")):
+            fins.append(Path(d) / f"fin{n}.txt")
+            fins[-1].write_text(texte, encoding="utf-8")
+        r = subprocess.run(["bash", "-c", '. "$1/lib/commun.sh"; shift; for f; do pages_restantes "$f"; done', "-", str(RACINE), *map(str, fins)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if r.stdout != "une\ndeux mots\n" * len(fins):
+            erreurs.append(f"dernière ligne non terminée : {r.stdout!r}")
     return erreurs
 
 
@@ -369,7 +439,8 @@ def controle_images_pesees_comme_la_page_les_demande():
             (2, "https://boutique.example/cdn/shop/files/a.jpg?v=1", "https://autre.example/cdn/shop/files/a.jpg?v=1"),
             (1, "https://x.imgix.example/a.jpg?w=300&s=ab12", "https://x.imgix.example/a.jpg?w=600&s=cd34"), (2, "https://x.example/image?s=1", "https://x.example/image?s=2"),
             (2, "https://x.example/_next/image?url=%2Fa.jpg&w=640&q=75", "https://x.example/_next/image?url=%2Fa.jpg&w=1080&q=75", "https://x.example/_next/image?url=%2Fb.jpg&w=640&q=75"),
-            (2, "https://x.example/vignette.php?id=1", "https://x.example/vignette.php?id=2")):
+            (2, "https://x.example/vignette.php?id=1", "https://x.example/vignette.php?id=2"),
+            (1, "https://x.example/pêche.jpg", "https://x.example/p%C3%AAche.jpg"), (2, "https://x.example/p%E9che.jpg", "https://x.example/p%EAche.jpg")):
         fichiers = {inventaire.fichier_image(u) for u in adresses}
         if len(fichiers) != nombre:
             erreurs.append(f"{len(fichiers)} fichier(s) au lieu de {nombre} : {adresses}")
@@ -510,17 +581,19 @@ def controle_h1_alt_et_listes():
     if float(sans_alt) != 1:
         erreurs.append(f"images sans alt : {sans_alt} au lieu de 1")
     # suite d'une liste seulement si sa première page est connue, sous l'une de ses adresses : sinon, une page numérotée
-    connues = {seo_advertools.normaliser("https://boutique.example" + c) for c in (
-        "/", "/c", "/d?page=1", "/blog", "/e/", "/?tri=date", "/c?b=2&a=1", "/index.php", "/liste.php?cat=3", "/page", "/page/2024/", "/drupal", "/drupal?page=0")}
+    codes = {**dict.fromkeys(("/", "/c", "/d?page=1", "/blog", "/e/", "/?tri=date", "/c?b=2&a=1", "/index.php", "/liste.php?cat=3", "/page", "/page/2024/", "/drupal",
+                              "/drupal?page=0", "/absente", "/renvoi"), 200), "/absente?page=0": 404, "/renvoi?page=0": 302, "/refusee": 429}
+    statuts = {seo_advertools.normaliser("https://boutique.example" + c): code for c, code in codes.items()}
     listes = {"/c?page=2": "suite", "/c?page=1": "", "/d?page=2": "suite", "/blog/page/3/": "suite", "/blog/page/1/": "", "/e?page=2": "suite", "/page/2/": "suite",
               "/drupal?page=0": "", "/drupal?page=1": "suite", "/drupal?page=2": "suite", "/drupal?a=1&page=1": "",
+              "/absente?page=1": "", "/absente?page=2": "suite", "/renvoi?page=1": "", "/refusee?page=2": "suite",
               "/?paged=4&tri=date": "suite", "/c?a=1&page=3&b=2": "suite", "/liste.php?cat=3&page=2": "suite", "/?p=12": "", "/page/contact": "",
               "/inconnue?page=2": "", "/inconnue/page/2/": "", "/index.php?page=2": "", "/page/2024/": "", "/c?page=2027123": "", "/c?page=²": "", "/c?page=deux": "", "/c?page=": "",
               "/search": "recherche", "/fr/search?q=a": "recherche", "/?s=": "recherche", "/fr/?s=mot": "recherche", "/search/mot/": "recherche", "/recherche?q=a": "recherche",
               "/recherche.php?s=a": "recherche", "/research": "", "/recherche/equipe": "", "/search-engine": "", "/": "", "/?q=contact": "", "/produit?s=3": ""}
     for chemin, attendu in listes.items():
         u = "https://boutique.example" + chemin
-        lu = "suite" if seo_advertools.suite_de_liste(u, connues) else "recherche" if seo_advertools.recherche_interne(u) else ""
+        lu = "suite" if seo_advertools.suite_de_liste(u, statuts) else "recherche" if seo_advertools.recherche_interne(u) else ""
         if lu != attendu:
             erreurs.append(f"{chemin} : « {lu} » au lieu de « {attendu} »")
     return erreurs
@@ -528,7 +601,7 @@ def controle_h1_alt_et_listes():
 
 def explorer(reponse, signee=False):
     """Exploration complète, par Scrapy, d'un serveur du poste (reponse : voir serveur), sans les délais qui ménagent un vrai site :
-    (code de retour, resume.json, problemes.csv en (code, chemin), chemins des pages)."""
+    (code de retour, resume.json, problemes.csv en (code, chemin), chemins des pages, écritures des adresses redirigées)."""
     reglages = {"KIT_ALLURE_SEO_DELAI": "0.01", "KIT_ALLURE_SEO_SIMULTANEES": "1", "KIT_SEO_ATTENTE_DEFAUT": "0.05", "KIT_SEO_ATTENTE_MAX": "0.2"}
     crawl = seo_advertools.adv.crawl
     with serveur(reponse) as (port, _), signatures(**({f"127_0_0_1__{port}": fabriquer()} if signee else {})), tempfile.TemporaryDirectory() as d:
@@ -539,23 +612,26 @@ def explorer(reponse, signee=False):
         seo_advertools.adv.crawl = lambda *a, custom_settings, **k: crawl(*a, custom_settings={**custom_settings, "AUTOTHROTTLE_START_DELAY": 0.01}, **k)
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = seo_advertools.principal(racine + "/", d)
+                code = seo_advertools.principal(racine + "/", _dossier(d, "seo"))
         finally:
             seo_advertools.adv.crawl = crawl
             logging.disable(logging.NOTSET)
             for n in reglages:
                 os.environ.pop(n)
-        with open(Path(d) / "problemes.csv", encoding="utf-8") as f:
-            constats = [(l["code"], l["url"].removeprefix(racine)) for l in csv.DictReader(f)]
-        with open(Path(d) / "pages.csv", encoding="utf-8") as f:
-            pages = {l["url"].removeprefix(racine) for l in csv.DictReader(f)}
-        return code, json.loads((Path(d) / "resume.json").read_text(encoding="utf-8")), constats, pages
+        lire = lambda nom: list(csv.DictReader(io.StringIO((Path(d) / "seo" / nom).read_text(encoding="utf-8").replace(racine, ""))))
+        return (code, json.loads((Path(d) / "seo/resume.json").read_text(encoding="utf-8")), [(l["code"], l["url"]) for l in lire("problemes.csv")],
+                {l["url"] for l in lire("pages.csv")}, {l["adresse"]: l["ecritures"].split() for l in lire("redirections.csv")})
 
 
 def controle_exploration_de_boutique():
     """Exploration complète d'une petite boutique locale : une liste sur deux pages, son tri, la recherche et un logo en
     guise de H1. Signalés : la première page redonnée en ?page=1 (même titre, adresse à paramètre) et le tri ; pas
-    signalés : la page 2, la recherche, le H1 en image, l'image de repli de la vidéo."""
+    signalés : la page 2, la recherche, le H1 en image, l'image de repli de la vidéo. Adresses qui redirigent vers le
+    panier : notées telles que la page les écrit, sans ouvrir le panier."""
+    achats = ('<a href="/offre?z=1&b=2#ici">1</a><a href="/offre?id=2&currency=EUR">2</a><map name="m"><area href="/offre?z=3&amp;b=2"></map>'
+              '<a href="/offre?z=4&amp;b=2">non fermé <a href="/offre?b=2&amp;z=1">5</a>')
+    paniers = []
+
     def page(titre, h1, corps="", canonique=""):
         return ('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
                 f'<title>{titre}</title><meta name="description" content="Description de {titre}, assez longue pour ne pas être signalée comme trop courte.">'
@@ -565,17 +641,23 @@ def controle_exploration_de_boutique():
         site = f"http://{requete.headers['Host']}"
         canonique = f'<link rel="canonical" href="{site}{chemin}">'
         fichier = chemin.partition("?")[0]
+        paniers.extend([chemin] * fichier.startswith("/cart"))
+        if fichier == "/offre":
+            return 302, {"Location": "/cart/add?id=1"}, b""
         if fichier == "/robots.txt":
             return 200, {"Content-Type": "text/plain"}, b"User-agent: *\nAllow: /\n"
         corps = {"/": page("Accueil de la boutique témoin", '<a href="/"><img src="/logo.png" alt="Boutique témoin"></a>',
-                           '<video><img src="/repli.jpg"></video>' + "".join(f'<a href="{a}">{a[1:]}</a> ' for a in ("/bijoux", "/search", "/vide")), canonique),
+                           '<video><img src="/repli.jpg"></video>' + achats + "".join(f'<a href="{a}">{a[1:]}</a> ' for a in ("/bijoux", "/search", "/vide")), canonique),
                  "/bijoux": page("Bijoux faits main", "Bijoux", "".join(f'<a href="/bijoux{q}">{q[1:]}</a> ' for q in ("?page=1", "?page=2", "?tri=prix")), canonique),
                  "/search": page("Bijoux faits main", "Bijoux", "", canonique),
                  "/vide": page("Page au logo sans nom", '<img src="/logo.png" alt="">', "", canonique)}.get(fichier)
         return (200, {"Content-Type": "text/html; charset=utf-8"}, corps) if corps else (404, {}, b"")
 
-    code, _, constats, pages = explorer(reponse)
+    code, _, constats, pages, ecritures = explorer(reponse)
     erreurs = [f"code {code}"] if code else []
+    if paniers or ecritures != {"/offre?b=2&z=1": ["/offre?b=2&z=1", "/offre?z=1&b=2"], "/offre?currency=EUR&id=2": ["/offre?id=2&currency=EUR"],
+                                "/offre?b=2&z=3": ["/offre?z=3&b=2"], "/offre?b=2&z=4": ["/offre?z=4&b=2"]}:
+        erreurs.append(f"redirections vers le panier : {ecritures}, paniers ouverts : {paniers}")
     if pages != {"/", "/bijoux", "/bijoux?page=1", "/bijoux?page=2", "/bijoux?tri=prix", "/search", "/vide"}:
         erreurs.append(f"pages explorées : {sorted(pages)}")
     liste = {"/bijoux", "/bijoux?page=1", "/bijoux?tri=prix"}
@@ -779,14 +861,18 @@ def controle_signature_abimee_ignoree():
 def controle_signature_renoncement():
     """429 qui redemande une signature malgré celle envoyée : l'exploration s'arrête au troisième refus, au quatrième si c'est la
     même page qui est redemandée. Un 503, un 429 sans cette demande, ou des refus isolés après beaucoup de pages obtenues,
-    même par une passe précédente : attentes habituelles, arrêt au septième."""
+    même par une passe précédente : attentes habituelles, arrêt au septième. La marque d'arrêt dit si la signature est en
+    cause : non si le dernier refus ne la redemande pas, ou si c'est la durée totale des attentes qui est épuisée."""
     from scrapy import Request
     from scrapy.http import Response
     from scrapy.settings import Settings
     from scrapy_attente import AttenteRetryAfter
 
-    def refus_avant_arret(code=429, signee=True, redemandee=True, obtenues=0, avant=0, meme_page=False):
-        m = AttenteRetryAfter.from_crawler(types.SimpleNamespace(stats=Compteur(), settings=Settings({"KIT_SIGNEES": str(avant)})))
+    def refus_avant_arret(code=429, signee=True, redemandee=True, obtenues=0, avant=0, meme_page=False, duree=10800):
+        marque = Path(d) / "marque"
+        marque.unlink(missing_ok=True)
+        m = AttenteRetryAfter.from_crawler(types.SimpleNamespace(stats=Compteur(), settings=Settings({
+            "KIT_SIGNEES": str(avant), "KIT_ATTENTE_TOTALE": str(duree), "KIT_MARQUE_RENONCE": str(marque)})))
         marques = lambda: {"kit_envoi": m.reprise_a, "kit_signee": signee}   # partie après la dernière attente
         for n in range(obtenues):
             q = Request(f"https://boutique.example/ok{n}", meta=marques())
@@ -798,7 +884,7 @@ def controle_signature_renoncement():
             q.meta.update(marques())
             suite = m.process_response(q, Response(q.url, status=code, headers=entetes, request=q))
             if m.renonce:
-                return n
+                return n, marque.read_text(encoding="utf-8").splitlines()[1:] == ["signature"]
             file.insert(0 if meme_page else 1, suite if isinstance(suite, Request) else Request(f"https://boutique.example/autre{n}"))
         return None
 
@@ -809,20 +895,21 @@ def controle_signature_renoncement():
 
     logging.disable(logging.CRITICAL)
     try:
-        lus = {nom: refus_avant_arret(**r) for nom, r in {
-            "signature non reconnue": {}, "après dix pages": {"obtenues": 10}, "refus isolés après 200 pages": {"obtenues": 200},
-            "même page, après 25 pages": {"obtenues": 25, "meme_page": True}, "200 pages d'une passe précédente": {"avant": 200},
-            "503": {"code": 503}, "429 ordinaire": {"redemandee": False}, "sans signature": {"signee": False}}.items()}
+        with tempfile.TemporaryDirectory() as d:
+            lus = {nom: refus_avant_arret(**r) for nom, r in {
+                "signature non reconnue": {}, "après dix pages": {"obtenues": 10}, "série de refus après 200 pages": {"obtenues": 200},
+                "même page, après 25 pages": {"obtenues": 25, "meme_page": True}, "200 pages d'une passe précédente": {"avant": 200},
+                "durée épuisée": {"obtenues": 200, "duree": 4}, "503": {"code": 503}, "429 ordinaire": {"redemandee": False}, "sans signature": {"signee": False}}.items()}
     finally:
         logging.disable(logging.NOTSET)
-    attendus = {"signature non reconnue": 3, "après dix pages": 3, "refus isolés après 200 pages": 7, "même page, après 25 pages": 4,
-                "200 pages d'une passe précédente": 7, "503": 7, "429 ordinaire": 7, "sans signature": 7}
-    return [] if lus == attendus else [f"refus avant l'arrêt : {lus}"]
+    attendus = {"signature non reconnue": (3, True), "après dix pages": (3, True), "série de refus après 200 pages": (7, True), "même page, après 25 pages": (4, True),
+                "200 pages d'une passe précédente": (7, True), "durée épuisée": (4, False), "503": (7, False), "429 ordinaire": (7, False), "sans signature": (7, False)}
+    return [] if lus == attendus else [f"refus avant l'arrêt, signature en cause : {lus}"]
 
 
 def controle_signature_conclusion_de_l_exploration():
     """Ce que le relevé permet de dire : signature non reconnue, absente, ou expirée pendant l'exploration ; rien si les refus ne
-    la demandent pas, ou s'ils sont rares dans une exploration menée à son terme."""
+    la demandent pas, ou s'ils sont rares et que l'exploration n'a pas été arrêtée par eux."""
     import pandas as pd
     demande = 'sig1=("@authority" "signature-agent");created;expires;tag="web-bot-auth"'
 
@@ -837,7 +924,8 @@ def controle_signature_conclusion_de_l_exploration():
            ("expirée en route", releve(signees, refus_nus), None, envoyee | demandee), ("refus d'avant la signature", releve(signees), releve(signees, refus_nus), envoyee),
            ("refus d'une exploration antérieure", releve((3, 200, None, False)), releve(refus_nus), demandee), ("relevé sans ces colonnes", pd.DataFrame([{"url": "x", "status": 200}]), None, {})]
     cas = [(*c, False) for c in cas] + [("arrêtée malgré la signature", releve((200, 200, True, False), refus_signes), None, envoyee | demandee | refusee, True),
-                                        ("arrêtée par des 503", releve(signees, (9, 503, True, True)), None, envoyee, True)]
+                                        ("arrêtée par des 503", releve((200, 200, True, False), (1, 429, True, True), (9, 503, True, False)), None, envoyee, False),
+                                        ("expirée en route, après un refus isolé", releve((200, 200, True, False), (1, 429, True, True), refus_nus), None, envoyee | demandee, False)]
     erreurs = []
     for expiree in (False, True):
         with signatures(**({"boutique_example": fabriquer(fin=-10)} if expiree else {})):
@@ -855,11 +943,13 @@ def controle_signature_conclusion_de_l_exploration():
 
 def controle_signature_d_une_passe_a_l_autre():
     """Exploration signée d'un serveur local. Trois refus passagers au début de la passe du sitemap, après 71 pages obtenues :
-    surmontés. Site qui ne sert plus rien après soixante pages : exploration arrêtée au cinquième refus, et la cause est dite."""
+    surmontés. Site qui ne sert plus rien après soixante pages : exploration arrêtée au cinquième refus, et la cause est dite.
+    Une page refusée à part, puis un arrêt dû à d'autres refus, qui ne demandent aucune signature : elle n'est pas accusée."""
     refus = {"Retry-After": "1", "Accept-Signature": 'sig1=("@authority" "signature-agent");created;expires;tag="web-bot-auth"'}
 
     def essai(refuser):
-        """refuser(chemin, pages déjà servies, refus déjà opposés) → (ce que resume.json en dit, pages servies, refus opposés)."""
+        """refuser(chemin, pages déjà servies, refus déjà opposés) : faux, vrai ou en-têtes du refus → (ce que resume.json en
+        dit, pages servies, refus opposés)."""
         servies, refusees = set(), []
 
         def reponse(chemin, requete):
@@ -869,9 +959,9 @@ def controle_signature_d_une_passe_a_l_autre():
             if chemin == "/sitemap.xml":
                 return 200, {"Content-Type": "application/xml"}, ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(
                     f"<url><loc>{site}/plan/{n}</loc></url>" for n in range(4)) + "</urlset>").encode()
-            if refuser(chemin, len(servies), len(refusees)):
+            if entetes := refuser(chemin, len(servies), len(refusees)):
                 refusees.append(chemin)
-                return 429, refus, b""
+                return 429, refus if entetes is True else entetes, b""
             servies.add(chemin)
             return 200, {"Content-Type": "text/html; charset=utf-8"}, "".join(f'<a href="/p/{n}">{n}</a>' for n in range(70)).encode()
 
@@ -880,9 +970,12 @@ def controle_signature_d_une_passe_a_l_autre():
 
     passagers = essai(lambda chemin, servies, refusees: chemin.startswith("/plan/") and refusees < 3)
     durables = essai(lambda chemin, servies, refusees: servies >= 60)
+    autres = essai(lambda chemin, servies, refusees: chemin == "/p/69" or chemin.startswith("/plan/") and {"Retry-After": "1"})
     erreurs = [] if passagers == ({"signature_robots_envoyee"}, 75, 3) else [f"refus passagers : {passagers}"]
     if durables != ({"signature_robots_envoyee", "signature_robots_demandee", "signature_robots_refusee", "exploration_arretee"}, 60, 5):
         erreurs.append(f"refus durables : {durables}")
+    if autres[:2] != ({"signature_robots_envoyee", "exploration_arretee"}, 70):
+        erreurs.append(f"arrêt sans rapport avec la signature : {autres}")
     return erreurs
 
 

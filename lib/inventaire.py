@@ -230,7 +230,9 @@ def fichier_image(u):
     designent = sorted(c for c in parametres if c[0].lower() not in VARIANTE_IMAGE)
     if len(designent) < len(parametres):   # imgix : s signe l'adresse, il change avec la taille
         designent = [c for c in designent if c[0].lower() != "s"]
-    return (f"{p.scheme}://{p.netloc.lower().removeprefix('www.')}{urllib.parse.unquote(p.path)}", *designent)
+    # surrogateescape : %E9 et %E8, noms d'un vieux site en Latin-1, restent distincts
+    chemin = urllib.parse.unquote(p.path, errors="surrogateescape")
+    return (f"{p.scheme}://{p.netloc.lower().removeprefix('www.')}{chemin}", *designent)
 
 
 def largeur_demandee(u):

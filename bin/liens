@@ -40,7 +40,8 @@ EXCLUSIONS=()
 while IFS= read -r motif; do EXCLUSIONS+=(--exclude "$motif"); done < <(pages_restantes "$KIT_RACINE/config/adresses_action.txt")
 [ "${#EXCLUSIONS[@]}" -gt 0 ] || echec "config/adresses_action.txt absent ou vide : le relevé ouvrirait des paniers"
 # … ni les adresses que l'exploration a vues rediriger vers l'une d'elles : lychee suit les redirections
-while IFS= read -r motif; do EXCLUSIONS+=(--exclude "$motif"); done < <("$PYTHON" -m liens_resume redirections "$SORTIE")
+redirections="$("$PYTHON" -m liens_resume redirections "$SORTIE")" || echec "adresses menant au panier non écartées : lychee les ouvrirait"
+while IFS= read -r motif; do [ -z "$motif" ] || EXCLUSIONS+=(--exclude "$motif"); done <<< "$redirections"
 # signature : en-têtes de la signature de robot enregistrée pour ce site, s'il y en a une (lib/signature.py) ; seconde
 # configuration de lychee, lue dans un tube pour ne paraître ni sur le disque ni sur la ligne de commande (ps).
 # À écrire tel quel, --config <(signature), devant chaque appel : dans un tableau, bash fermerait le tube trop tôt.

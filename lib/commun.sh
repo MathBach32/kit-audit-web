@@ -147,7 +147,8 @@ pause_page() {
 }
 
 # pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides, ni ce qu'un fichier Windows y ajoute).
-pages_restantes() { sed -e $'1s/^\xef\xbb\xbf//' -e 's/^[[:space:]]*//; s/[[:space:]]*$//; /^#/d; /^$/d' "$1"; }
+# « $a\ » termine la dernière quand l'éditeur ne l'a pas fait : sans lui, « while read » la perdrait.
+pages_restantes() { sed -e $'1s/^\xef\xbb\xbf//' -e 's/^[[:space:]]*//; s/[[:space:]]*$//; /^#/d; /^$/d' -e '$a\' "$1"; }
 
 # garder_pages : retire de $SORTIE/pages.txt les adresses qui ne sont pas des pages HTML (agents.md de Shopify : la reprise
 # le redemanderait sans fin) ou qui agissent dès qu'on les ouvre (/cart/add…, ou adresse que l'exploration a vue y mener),

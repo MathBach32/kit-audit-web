@@ -18,6 +18,7 @@
 """
 import csv
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -53,6 +54,9 @@ STOCKAGES = re.compile(r"(^|\.)(amazonaws\.com|cloudfront\.net|storage\.googleap
 # pare-feu de l'hébergeur (des dizaines d'adresses d'un coup), et non à une ressource qui refuse
 # toujours les robots (une ou deux adresses) : les pages concernées sont alors à vérifier de nouveau.
 SEUIL_BLOCAGE = 3
+# Signes d'expressions que lychee accepte en tout (« Compiled regex exceeds size limit »). Mesuré avec la version 0.24 : de
+# 153 000 (adresses sans rien de commun) à 370 000 (numérotées), soit au moins 2 400 adresses au jeton de 64 signes.
+VOLUME_MOTIFS = 120_000
 
 
 def refus_temporaire(code):
@@ -111,24 +115,45 @@ def redirigees(dossier):
             if any(adresses_action().search(u or "") for u in suite)}
 
 
+def sans_action(pages, dossier):
+    """pages, moins celles qui agissent dès qu'on les ouvre et celles que l'exploration a vues y mener (redirigees)."""
+    vers_action = redirigees(dossier)
+    return [p for p in pages if not adresses_action().search(p) and forme(p) not in vers_action]
+
+
 def motifs_redirigees(dossier):
-    """Expressions, pour lychee, des adresses redirigees : telles que les pages les écrivent (bin/inventaire), car il ne trie
-    pas les paramètres ; à défaut, sous leur forme commune seulement. Il échappe les accents et les espaces, mais garde
-    « [ », « | » ou « ^ » : un signe que safe_url_string échappe est reconnu des deux façons."""
+    """Expressions, pour lychee, des adresses redirigees, sous toutes les écritures qu'en ont les pages, car il ne trie pas les
+    paramètres : relevées par l'exploration (redirections.csv) et par bin/inventaire. Scrapy échappe « [ », « | », « ^ »…,
+    que lychee laisse parfois tels quels : reconnus des deux façons. Un site peut avoir une telle adresse par produit :
+    réunies par lots, début commun en facteur, car lychee refuse un ensemble d'expressions trop volumineux (VOLUME_MOTIFS)."""
     vers_action = redirigees(dossier)
     if not vers_action:
         return []
     from w3lib.url import safe_url_string
-    ecrites = {safe_url_string(c) for c, in colonnes(Path(dossier).parent / "inventaire" / "liens.csv", "cible") if forme(c) in vers_action}
-    signe = lambda m: f"({m.group()}|{re.escape(chr(int(m.group(1), 16)))})"
-    return ["^" + re.sub("%([2-7][0-9A-Fa-f])", signe, re.escape(a)) + r"\??(#.*)?$" for a in sorted(vers_action | ecrites)]
+    audit = Path(dossier).parent
+    ecrites = {e for adresse, ecritures in colonnes(audit / "seo" / "redirections.csv", "adresse", "ecritures")
+               if forme(adresse) in vers_action for e in ecritures.split()}
+    ecrites |= {safe_url_string(c) for c, in colonnes(audit / "inventaire" / "liens.csv", "cible") if forme(c) in vers_action}
+
+    def motif(texte):
+        return re.sub("%(5[B-E]|60|7[B-D])", lambda m: f"(?:{m.group()}|{re.escape(chr(int(m.group(1), 16)))})", re.escape(texte), flags=re.I)
+
+    textes, motifs = sorted(vers_action | ecrites), []
+    for n in range(0, len(textes), 20):
+        lot = textes[n:n + 20]
+        debut = re.sub("%.?$", "", os.path.commonprefix(lot))   # sans couper un signe échappé
+        motifs.append(f"^{motif(debut)}(?:{'|'.join(motif(t[len(debut):]) for t in lot)})" + r"\??(?:#|$)")
+    if sum(map(len, motifs)) > VOLUME_MOTIFS:
+        raise ValueError(f"{len(vers_action)} adresses redirigent vers un ajout au panier ou une déconnexion, trop pour les écarter une à une. "
+                         "Ajouter à config/adresses_action.txt une expression qui les désigne toutes. Exemple d'adresse : " + min(vers_action))
+    return motifs
 
 
 def pages_non_verifiees(dossier):
-    """Pages que bin/liens n'a pas pu vérifier, sauf les adresses qui agissent, retenues par une version antérieure du kit."""
+    """Pages que bin/liens n'a pas pu vérifier, sauf celles qui agissent, retenues par une version antérieure du kit."""
     f = Path(dossier) / "pages_non_verifiees.txt"
     pages = [l.strip() for l in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
-    return [p for p in pages if p and not adresses_action().search(p)]
+    return sans_action(filter(None, pages), dossier)
 
 
 def famille(url):
@@ -210,7 +235,9 @@ def a_reverifier(dossier, site):
              if l["interne"] and str(l["code"]) in ("429", "503") and forme(l["page"]) not in reverifiees]
     if len({l["lien"] for l in refus}) < SEUIL_BLOCAGE:
         return pages   # une ressource qui refuse toujours les robots (flux protégé) n'est pas un blocage
-    for page, n in Counter(l["page"] for l in refus if not adresses_action().search(l["page"])).items():
+    nombre = Counter(l["page"] for l in refus)
+    for page in sans_action(nombre, d):
+        n = nombre[page]
         pages.setdefault(page, f"{n} lien{'s' if n > 1 else ''} interne{'s' if n > 1 else ''} refusé{'s' if n > 1 else ''} (429 ou 503)")
     return pages
 
@@ -274,7 +301,10 @@ if __name__ == "__main__":
         print("".join(p + "\n" for p in a_reverifier(sys.argv[2], sys.argv[3])), end="")
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "redirections":
-        print("".join(m + "\n" for m in motifs_redirigees(sys.argv[2])), end="")
+        try:
+            print("".join(m + "\n" for m in motifs_redirigees(sys.argv[2])), end="")
+        except ValueError as e:   # trop d'adresses : bin/liens s'arrête
+            sys.exit(f"ERREUR : {e}")
         sys.exit(0)
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
