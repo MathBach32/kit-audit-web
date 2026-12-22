@@ -99,6 +99,13 @@ def chemin_court(url):
     return (p.path or "/") + ("?" + p.query if p.query else "")
 
 
+def nom_image(u):
+    """Chemin d'une image, avec le fichier que désigne un paramètre (/_next/image?url=…, vignette.php?src=…)."""
+    p = urllib.parse.urlsplit(u)
+    fichier = next((v for n, v in urllib.parse.parse_qsl(p.query) if n.lower() in ("url", "src", "file", "image", "id")), "")
+    return p.path + (f" : {fichier}" if fichier else "")
+
+
 def lire_json(chemin):
     try:
         return json.loads(Path(chemin).read_text(encoding="utf-8"))
@@ -548,14 +555,14 @@ class Synthese:
             ["Liens sans texte (image seule ou vide)", r["liens_ancre_vide"]],
             # résumé d'une version antérieure du kit : fichiers d'origine, images du seul sitemap comprises
             ["Images des pages" if "images_sitemap" in r else "Images (fichiers originaux)", volume("images")],
-            *([["Autres images déclarées au sitemap", volume("images_sitemap") + " (fichiers d'origine, qu'aucune page analysée "
-                "ne charge)"]] if r.get("images_sitemap") else []),
+            *([["Autres images déclarées au sitemap", volume("images_sitemap") + " (fichiers d'origine, non repérés dans "
+                "le HTML des pages analysées)"]] if r.get("images_sitemap") else []),
             ["Vidéos YouTube / indisponibles", f"{r['videos']} / {r['videos_indisponibles']}"],
         ], "fiche"))
         if r["images_lourdes"]:
             parties.append("<h3>Images les plus lourdes</h3>"
                            + ("<p>Poids envoyé à un navigateur, à la taille que la page demande.</p>" if "images_sitemap" in r else "") + tableau(
-                ["Image", "#Poids"], [[("html", f'<a href="{t(i["url"])}">{t(chemin_court(i["url"].split("?")[0])[-90:])}</a>'),
+                ["Image", "#Poids"], [[("html", f'<a href="{t(i["url"])}">{t(nom_image(i["url"])[-90:])}</a>'),
                                        f"{virgule(i['ko'] / 1024)} Mo" if i["ko"] >= 1024 else f"{i['ko']} Ko"] for i in r["images_lourdes"]]))
         indispo = [v for v in lire_csv(self.d / "inventaire/videos.csv") if v["statut_oembed"] != "200"]
         if indispo:

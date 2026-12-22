@@ -107,16 +107,17 @@ def est_page(url):
             and not adresses_action().search(url))
 
 
-def recuperer(url, methode="GET", delai=30, entetes=None, signer=True):
+def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=None):
     """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse. signer : joindre la signature de
-    robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py)."""
+    robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py). lecture : fonction qui lit la réponse ouverte à la
+    place du corps entier, et dont le résultat le remplace (delai borne chaque attente du réseau, pas l'ensemble)."""
     from signature import ouvreur   # import tardif : signature se sert lui-même de ce module
     h = {"User-Agent": UA, "Accept-Language": "fr,en;q=0.8"}
     h.update(entetes or {})
     req = urllib.request.Request(url, method=methode, headers=h)
     try:
         with (ouvreur() if signer else urllib.request.build_opener()).open(req, timeout=delai) as r:
-            corps = r.read() if methode == "GET" else b""
+            corps = lecture(r) if lecture else r.read() if methode == "GET" else b""
             return r.status, r.geturl(), corps, dict(r.headers)
     except urllib.error.HTTPError as e:
         return e.code, url, b"", dict(e.headers or {})
