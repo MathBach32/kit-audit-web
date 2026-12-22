@@ -108,8 +108,9 @@ def contenus_wordpress(racine):
 # --- Analyse HTML --------------------------------------------------------------------------------
 
 def est_adresse(valeur):
-    """Faux pour une image écrite dans la page (« data: ») et un modèle qu'un script complète (« photo_{width}x.jpg »)."""
-    return bool(valeur) and not valeur.startswith("data:") and "{" not in valeur
+    """Faux pour une image écrite dans la page (« data: »), un modèle qu'un script complète (« photo_{width}x.jpg ») et l'image
+    vide d'une visionneuse (« # »)."""
+    return bool(valeur) and not valeur.startswith(("data:", "#")) and "{" not in valeur
 
 
 def candidates(srcset):
@@ -159,7 +160,7 @@ class AnalyseurPage(HTMLParser):
             offertes = candidates(a.get("srcset")) + candidates(a.get("data-srcset"))
             self.offertes += [u for u, _ in offertes]
             if tag == "img":
-                self.images.append({"src": adresse_image(a, offertes), "alt": a.get("alt"),
+                self.images.append({"src": adresse_image(a, offertes), "alt": a.get("alt"), "adaptative": bool(offertes or a.get("sizes")),
                                     "largeur": a.get("width"), "hauteur": a.get("height"), "loading": a.get("loading")})
         elif tag == "iframe":
             self.iframes.append(a.get("src") or a.get("data-src") or "")
@@ -203,7 +204,10 @@ def absolue(href, page):
         return href[:100]   # le contenu y est entier : au-delà de 128 Ko, le module csv ne relirait pas liens.csv
     if href.startswith(("mailto:", "tel:", "javascript:", "#")):
         return href
-    return urllib.parse.urljoin(page, href).split("#")[0]
+    try:
+        return urllib.parse.urljoin(page, href).split("#")[0]
+    except ValueError:   # adresse impossible (« http://[url]/ »), gardée telle quelle : aucun hôte, voir domaine()
+        return href
 
 
 # --- Images ----------------------------------------------------------------------------------------
@@ -226,7 +230,7 @@ def fichier_image(u):
     designent = sorted(c for c in parametres if c[0].lower() not in VARIANTE_IMAGE)
     if len(designent) < len(parametres):   # imgix : s signe l'adresse, il change avec la taille
         designent = [c for c in designent if c[0].lower() != "s"]
-    return (f"{p.scheme}://{p.netloc.lower().removeprefix('www.')}{p.path}", *designent)
+    return (f"{p.scheme}://{p.netloc.lower().removeprefix('www.')}{urllib.parse.unquote(p.path)}", *designent)
 
 
 def largeur_demandee(u):
@@ -243,8 +247,8 @@ def largeur_demandee(u):
 def images_a_peser(images_pages, images_sitemap, offertes=(), site=""):
     """{adresse à peser : première page qui la demande, ou « sitemap »}, un fichier compté une fois. images_pages : liste
     de (adresse, page) dans l'ordre des pages ; un fichier demandé en plusieurs tailles est pesé dans la plus grande.
-    offertes : adresses, avec leur page, que srcset propose à certains écrans ; seules celles que le sitemap déclare sont
-    pesées, au compte de cette page. site : racine du site audité, dont Shopify sert les fichiers sous deux adresses,
+    offertes : adresses, avec leur page, que srcset propose à certains écrans ; seules celles d'un fichier que le sitemap
+    déclare sont pesées, au compte de cette page. site : racine du site audité, dont Shopify sert les fichiers sous deux adresses,
     /cdn/shop/files/x.jpg dans les pages et cdn.shopify.com/s/files/1/<boutique>/files/x.jpg dans le sitemap."""
     boutiques = {m.group() for a in images_sitemap if (m := re.match(r"https?://cdn\.shopify\.com/s/files/(?:\d+/)+", a))}
 
@@ -252,15 +256,17 @@ def images_a_peser(images_pages, images_sitemap, offertes=(), site=""):
         boutique = next((b for b in boutiques if adresse.startswith(b)), None)
         return fichier_image(f"{site}/cdn/shop/{adresse[len(boutique):]}" if boutique else adresse)
 
-    fichiers, proposees = {}, {}
-    for adresse, page in images_pages:
-        connue = fichiers.setdefault(cle(adresse), [adresse, page])
-        if largeur_demandee(adresse) > largeur_demandee(connue[0]):
-            connue[:] = [adresse, page]
-    for adresse, page in offertes:
-        proposees.setdefault(cle(adresse), page)
+    def plus_grandes(images):
+        retenues = {}
+        for adresse, page in images:
+            connue = retenues.setdefault(cle(adresse), [adresse, page])
+            if largeur_demandee(adresse) > largeur_demandee(connue[0]):
+                connue[:] = [adresse, page]
+        return retenues
+
+    fichiers, proposees = plus_grandes(images_pages), plus_grandes(offertes)
     for adresse in images_sitemap:
-        fichiers.setdefault(cle(adresse), [adresse, proposees.get(cle(adresse), "sitemap")])
+        fichiers.setdefault(cle(adresse), proposees.get(cle(adresse), [adresse, "sitemap"]))
     return {adresse: page for adresse, page in fichiers.values()}
 
 
@@ -272,7 +278,7 @@ refusees = Counter()   # par hôte
 def poids_recu(r):
     """Octets d'une image reçue en GET : le poids annoncé, sinon ce qui arrive ; None si ce n'est pas une image, ou si elle
     dépasse OCTETS_MAX ou DUREE_MAX. Une webcam envoie un flux sans fin : le lire en entier bloquerait l'inventaire."""
-    if r.headers.get("Content-Type") and r.headers.get_content_maintype() not in ("image", "application"):
+    if r.headers.get("Content-Type", "").lower().startswith(("text/", "multipart/")):   # page, flux de webcam
         return None
     annonce = r.headers.get("Content-Length", "")
     if annonce.isdigit() and int(annonce):
@@ -301,9 +307,10 @@ def peser(u, telecharger=True):
 
 
 def pixel_de_suivi(img, adresse):
-    """Image invisible (1 × 1) ou service de mesure connu : ni pesée ni comptée, la demander fausserait les statistiques."""
+    """Image invisible (1 × 1) ou service de mesure connu : ni pesée ni comptée, la demander fausserait les statistiques.
+    Next.js écrit aussi width="0" height="0" pour une image qui prend la largeur de l'écran : elle a sizes ou srcset."""
     cotes = {str(img[c]).removesuffix("px") for c in ("largeur", "hauteur")}
-    return cotes <= {"0", "1"} or bool(SUIVI.search(adresse) or adresses_action().search(adresse))
+    return cotes <= {"0", "1"} and not img["adaptative"] or bool(SUIVI.search(adresse) or adresses_action().search(adresse))
 
 
 def reglage(nom, defaut):
@@ -367,8 +374,8 @@ def principal(url, fichier_pages, dossier):
                               "rel": a["rel"], "target": a["target"]})
             formulaires += [{"page": u, "adresse": absolue(action, u), "methode": methode} for action, methode in p.formulaires]
             affichees = [(img, absolue(img["src"], u)) for img in p.images if est_adresse(img["src"])]
-            images += [(adresse, u) for img, adresse in affichees if not pixel_de_suivi(img, adresse)]
-            offertes += [(absolue(a, u), u) for a in p.offertes]
+            images += [(adresse, u) for img, adresse in affichees if domaine(adresse) and not pixel_de_suivi(img, adresse)]
+            offertes += [(adresse, u) for adresse in (absolue(a, u) for a in p.offertes) if domaine(adresse)]
     (d / "pages_html.json").write_text(json.dumps(infos, ensure_ascii=False, indent=1), encoding="utf-8")
     ecrire_csv(d / "liens.csv", liens, ["source", "cible", "interne", "ancre", "rel", "target"])
     ecrire_csv(d / "formulaires.csv", formulaires, ["page", "adresse", "methode"])

@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import urllib.error
@@ -70,7 +71,11 @@ def normaliser_url(adresse):
 
 
 def domaine(url):
-    return urllib.parse.urlsplit(url).hostname or ""
+    """Nom d'hôte ; vide pour une adresse sans hôte ou impossible (« http://[url]/ », code court resté dans une page)."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
 
 
 def domaine_racine(url_ou_hote):
@@ -101,21 +106,30 @@ def adresses_action():
 
 def est_page(url):
     """Vrai si l'URL ressemble à une page HTML (ni ressource, ni fichier téléchargeable, ni adresse qui agit
-    dès qu'on l'ouvre)."""
+    dès qu'on l'ouvre, ni adresse impossible : voir domaine)."""
+    if not domaine(url):
+        return False
     p = urllib.parse.urlsplit(url)
     return (p.scheme in ("http", "https") and "/wp-content/" not in p.path and not EXTENSIONS_RESSOURCES.search(p.path)
             and not adresses_action().search(url))
 
 
+def echapper(url):
+    """Accents et espaces échappés, comme par un navigateur ; l'hôte et ce qui est déjà échappé restent tels quels."""
+    hote = re.match(r"(\w+://[^/?#]*)?", url).group()
+    return hote + urllib.parse.quote(url[len(hote):], safe=string.punctuation)
+
+
 def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=None):
-    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse. signer : joindre la signature de
-    robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py). lecture : fonction qui lit la réponse ouverte à la
-    place du corps entier, et dont le résultat le remplace (delai borne chaque attente du réseau, pas l'ensemble)."""
+    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse, ou si l'adresse n'est pas valable. signer :
+    joindre la signature de robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py). lecture : fonction qui lit
+    la réponse ouverte à la place du corps entier, et dont le résultat le remplace (delai borne chaque attente du réseau, pas
+    l'ensemble)."""
     from signature import ouvreur   # import tardif : signature se sert lui-même de ce module
     h = {"User-Agent": UA, "Accept-Language": "fr,en;q=0.8"}
     h.update(entetes or {})
-    req = urllib.request.Request(url, method=methode, headers=h)
     try:
+        req = urllib.request.Request(echapper(url), method=methode, headers=h)
         with (ouvreur() if signer else urllib.request.build_opener()).open(req, timeout=delai) as r:
             corps = lecture(r) if lecture else r.read() if methode == "GET" else b""
             return r.status, r.geturl(), corps, dict(r.headers)
@@ -278,9 +292,9 @@ def largeur_px(texte, taille):
 
 
 def lire_liste(chemin):
-    """Lignes non vides et non commentées d'un fichier texte."""
-    with open(chemin, encoding="utf-8") as f:
-        return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+    """Lignes non vides et non commentées d'un fichier texte (celui de Windows compris : marque de début, retours chariot)."""
+    with open(chemin, encoding="utf-8-sig") as f:
+        return [l for l in map(str.strip, f) if l and not l.startswith("#")]
 
 
 def version_navigateur(chemin):
@@ -447,8 +461,10 @@ def _principal(argv):
         print(retenir(argv[2], argv[3], argv[4]))
         return 0
     if len(argv) == 3 and argv[1] == "pages":
+        from liens_resume import forme, redirigees   # import tardif : liens_resume se sert lui-même de ce module
+        vers_action = redirigees(os.path.dirname(argv[2]))
         for u in lire_liste(argv[2]):
-            if est_page(u):
+            if est_page(u) and forme(u) not in vers_action:
                 print(u)
         return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}

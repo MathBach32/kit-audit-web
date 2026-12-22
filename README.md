@@ -251,7 +251,8 @@ Les adresses dont la seule ouverture déclenche une action (ajout au panier, ach
 déconnexion) sont listées dans [`config/adresses_action.txt`](config/adresses_action.txt) : ni
 l'exploration, ni la vérification des liens, ni Unlighthouse quand il explore lui-même le site ne les
 ouvrent. Sur une boutique Shopify, chacune créerait un panier ou une commande en attente. La
-vérification des liens écarte aussi les adresses que l'exploration a vues rediriger vers l'une d'elles.
+vérification des liens et les listes de pages écartent aussi les adresses que l'exploration a vues
+rediriger vers l'une d'elles, telles que les pages les écrivent (relevées par `bin/inventaire`).
 
 Chaque constat porte un code du catalogue [`config/problemes.csv`](config/problemes.csv) : libellé,
 catégorie, gravité (haute, moyenne, basse), explication et correction en langage courant. La

@@ -6,8 +6,9 @@
 # déconnexion (expressions régulières, une par ligne). Aucun outil du kit ne les demande : bin/seo ne les
 # explore pas, bin/liens les écarte de lychee (--exclude), Unlighthouse de son exploration
 # (config/unlighthouse.config.mjs), et ni les listes de pages (est_page, lib/kit.py) ni le résumé des liens
-# (lib/liens_resume.py) ne les retiennent. bin/liens écarte aussi les adresses que bin/seo a vues rediriger vers
-# l'une d'elles. Reste hors d'atteinte : une redirection de ce genre que l'exploration n'a pas rencontrée (site tiers).
+# (lib/liens_resume.py) ne les retiennent. bin/liens et les listes de pages écartent aussi les adresses que bin/seo
+# a vues rediriger vers l'une d'elles, telles que les pages les écrivent (relevées par bin/inventaire). Reste hors
+# d'atteinte : une redirection de ce genre que l'exploration n'a pas rencontrée (site tiers).
 # Constaté le 22/12/2026 sur une boutique Shopify : lychee avait suivi la balise <link> « achat immédiat » de
 # chaque fiche produit et ouvert une commande par produit.
 # Syntaxe commune à Python, à Rust (lychee) et à JavaScript : ni (?=…) ni (?<=…), ni drapeau (?i). Unlighthouse

@@ -146,19 +146,19 @@ pause_page() {
   _PAGE_VUE=1
 }
 
-# pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides).
-pages_restantes() { grep -v '^\s*\(#\|$\)' "$1"; }
+# pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides, ni ce qu'un fichier Windows y ajoute).
+pages_restantes() { sed -e $'1s/^\xef\xbb\xbf//' -e 's/^[[:space:]]*//; s/[[:space:]]*$//; /^#/d; /^$/d' "$1"; }
 
 # garder_pages : retire de $SORTIE/pages.txt les adresses qui ne sont pas des pages HTML (agents.md de Shopify : la reprise
-# le redemanderait sans fin) ou qui agissent dès qu'on les ouvre (/cart/add…), retenues par une version antérieure du kit
-# ou données par --pages. S'il n'en reste aucune, l'accueil ; si le filtre échoue, la liste est laissée telle quelle.
+# le redemanderait sans fin) ou qui agissent dès qu'on les ouvre (/cart/add…, ou adresse que l'exploration a vue y mener),
+# retenues par une version antérieure du kit ou données par --pages. S'il n'en reste aucune, l'accueil ; si le filtre
+# échoue, la liste est laissée telle quelle.
 garder_pages() {
   local pages ecartees
   pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" || return 0
-  pages="${pages:-$SITE_URL}"
-  ecartees="$(grep -vxFf <(printf '%s\n' "$pages") <(pages_restantes "$SORTIE/pages.txt"))" || return 0   # rien à écarter
-  printf '%s\n' "$pages" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
-  journal "écartée(s), car ce ne sont pas des pages HTML ou elles agissent dès qu'on les ouvre : $(paste -sd ' ' <<< "$ecartees")"
+  ecartees="$(pages_restantes "$SORTIE/pages.txt" | grep -vxFf <(printf '%s\n' "$pages") | paste -sd ' ')"
+  printf '%s\n' "${pages:-$SITE_URL}" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
+  [ -z "$ecartees" ] || journal "écartée(s), car ce ne sont pas des pages HTML ou elles agissent dès qu'on les ouvre : $ecartees"
 }
 
 # urls_sitemap : chemin du fichier (mis en cache dans le dossier d'audit) des pages du sitemap.
@@ -182,6 +182,7 @@ pages_a_auditer() {
     if [ -n "$f" ] && [ -s "$f" ]; then source="$f"; break; fi
   done
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
+    garder_pages
     : > "$SORTIE/pages-nouvelles.txt"
     if [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       local place=$(( ${OPTS[--max]:-100000} - $(wc -l < "$SORTIE/pages.txt") ))
@@ -189,16 +190,13 @@ pages_a_auditer() {
       cat "$SORTIE/pages-nouvelles.txt" >> "$SORTIE/pages.txt"
       [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) trouvée(s) par l'exploration reprise, ajoutée(s)"
     fi
-    garder_pages
     echo "$SORTIE/pages.txt"
     return 0
   fi
-  if [ -n "$source" ]; then
-    grep -v '^\s*\(#\|$\)' "$source" | head -n "${OPTS[--max]:-100000}" > "$SORTIE/pages.txt"
-  else
-    echo "$SITE_URL" > "$SORTIE/pages.txt"
-  fi
+  if [ -n "$source" ]; then pages_restantes "$source"; else echo "$SITE_URL"; fi > "$SORTIE/pages.txt"
   garder_pages
+  # --max après le tri : une adresse écartée ne prend pas la place d'une page
+  head -n "${OPTS[--max]:-100000}" "$SORTIE/pages.txt" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
   journal "$(wc -l < "$SORTIE/pages.txt") page(s) à auditer (source : ${source:-accueil seule})"
   echo "$SORTIE/pages.txt"
 }
@@ -211,7 +209,7 @@ pages_types() {
     echo "$SORTIE/pages.txt"; return 0
   fi
   if [ -n "${OPTS[--pages]:-}" ]; then
-    grep -v '^\s*\(#\|$\)' "${OPTS[--pages]}" > "$SORTIE/pages.txt"
+    pages_restantes "${OPTS[--pages]}" > "$SORTIE/pages.txt"
   else
     local liste; liste="$(urls_sitemap)"
     if [ -s "$liste" ]; then
