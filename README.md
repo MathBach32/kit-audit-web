@@ -140,8 +140,8 @@ d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max
 |---|---|---|
 | `entetes` | curl, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
 | `seo` | advertools 0.18 | exploration du site (liens, redirections, pages du sitemap qu'aucun lien n'atteint), une quarantaine de contrôles SEO et le balisage sémantique de chaque page |
-| `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images, vidéos YouTube |
-| `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots sont listés à part, « à vérifier dans un navigateur » |
+| `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images telles que les pages les demandent, vidéos YouTube |
+| `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots et les adresses d'envoi de formulaire sont listés à part, « à vérifier dans un navigateur » |
 | `accessibilite` | pa11y-ci 5.0.0 + axe | problèmes WCAG 2.1 AA par page et par règle |
 | `lighthouse` | Lighthouse 13.5.0 | mesures locales, mobile et ordinateur, sur 6 pages types |
 | `psi` | API PageSpeed Insights | mêmes mesures chez Google, plus les données de vrais visiteurs (CrUX) si elles existent |
@@ -261,6 +261,12 @@ identiques ou presque, les images sans `alt`, les liens (sans texte, nofollow, v
 redirections, sans protocole), la profondeur, la lenteur du serveur, les en-têtes de sécurité de
 chaque page et la lisibilité des adresses.
 
+Ne sont pas des défauts, et ne sont donc pas signalés : un H1 fait d'un logo dont le texte de
+remplacement donne le nom, l'image de repli d'une vidéo sans `alt`, les pages 2 et suivantes d'une
+liste (`?page=2`, `/page/2/`) et les pages de recherche du site qui reprennent le titre, la
+description ou le H1 d'une autre page. Une première page redonnée sous une seconde adresse
+(`?page=1`) l'est toujours.
+
 Le **balisage sémantique** de chaque page en 200 est relevé dans `seo/semantique.csv` : title,
 description, H1, langue, viewport, canonique, Open Graph (`og:title`, `og:description`,
 `og:image`), carte Twitter, données structurées (types JSON-LD, y compris en `@graph`, microdonnées,
@@ -315,12 +321,26 @@ sous-dossier.
   déconnexion), jamais demandées par `seo` ni par `liens`. Y ajouter celles d'un autre logiciel de
   boutique.
 - `config/problemes.csv` : catalogue des constats SEO (libellés, gravités, explications).
-- `config/pa11y.json` : norme, moteur axe, une page à la fois (plus stable que deux).
+- `config/pa11y.json` : norme, moteur, une page à la fois (plus stable que deux). Le moteur `kit`
+  ([`lib/pa11y-runner-kit.js`](lib/pa11y-runner-kit.js)) est axe, moins les faux défauts des textes
+  qui n'apparaissent qu'au défilement (contraste mesuré sur un texte encore transparent) et du
+  contenu de repli des vidéos.
 - `config/unlighthouse.config.mjs` : mobile avec bridage, aucun échantillonnage des pages.
 
 ## Limites connues
 
-- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes.
+- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes. Un texte encore
+  presque transparent après une seconde, parce qu'un script ne l'affiche qu'au défilement, est
+  « à vérifier » : son contraste une fois affiché n'est pas mesuré. Lighthouse et Unlighthouse ont leur
+  propre moteur axe, sans cette précaution : leur note d'accessibilité peut rester trop basse sur un
+  thème aux textes animés.
+- Poids des images : celui de l'adresse `src`, à la plus grande taille demandée par les pages, dans le
+  format envoyé à un navigateur. Avec `srcset`, un téléphone peut en charger une plus petite. Les
+  images que seul le sitemap déclare sont pesées à part, dans leur fichier d'origine.
+- Liens cassés : l'erreur d'une adresse d'envoi de formulaire (POST), que `lychee` ouvre comme un
+  simple lien, ne dit rien du formulaire, et un site tiers qui refuse un robot (401, 403, 406) peut
+  s'ouvrir dans un navigateur : les deux sont « à vérifier ». Un refus du site audité à ses propres
+  pages reste un lien cassé.
 - Blocages par les hébergeurs : voir [Blocages, reprise et diagnostic](#blocages-reprise-et-diagnostic).
   Les refus sont consignés dans `refus.tsv` (date, outil, raison, levé ou persistant, adresse), et
   la synthèse signale en tête les relevés incomplets. `bin/liens` garde les cookies des protections

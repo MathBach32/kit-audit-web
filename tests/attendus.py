@@ -35,7 +35,7 @@ SEO = {
     "noindex": {"/mentions.html", "/x-robots.html"},
     "nofollow-meta": {LONGUE},
     "canonique-absente": {"/contact.html", "/404-deguisee.html"},
-    "canonique-autre": {"/a-propos/", "/actualites.html?page=2"},
+    "canonique-autre": {"/a-propos/", "/actualites.html?page=2", "/actualites.html?tri=date"},
     "canonique-cassee": {"/canonique-cassee.html"},
     "absente-sitemap": {"/cgu.html", "/confidentialite.html", "/Infos_Pratiques.html", "/rafraichie.html", LONGUE},
     "sitemap-erreur": {"/ancienne-page", "/supprimee.html"},
@@ -46,7 +46,7 @@ SEO = {
     "liens-nofollow": {"/"},
     "liens-sans-texte": {"/"},
     "liens-sans-protocole": {"/"},
-    "title-absent": {"/actualites.html", "/actualites.html?page=2"},
+    "title-absent": {"/actualites.html", "/actualites.html?page=2", "/actualites.html?tri=date"},
     "title-court": {"/contact.html", "/404-deguisee.html"},
     "title-long": {"/profond/2.html"},
     "title-pixels": {"/a-propos/", "/orpheline.html"},
@@ -56,18 +56,18 @@ SEO = {
     "description-longue": {"/profond/2.html"},
     "description-pixels": {"/a-propos/"},
     "description-double": {"/cgu.html", "/confidentialite.html"},
-    "h1-absent": {LONGUE},
+    "h1-absent": {LONGUE},   # pas /contact.html : son H1 est un logo, dont le texte de remplacement est le nom
     "h1-multiple": {"/a-propos/"},
     "h1-double": {"/cgu.html", "/confidentialite.html"},
     "h2-absent": {"/a-propos/", "/presque.html"},
-    "h2-desordre": {"/actualites.html", "/actualites.html?page=2"},
+    "h2-desordre": {"/actualites.html", "/actualites.html?page=2", "/actualites.html?tri=date"},
     "contenu-double": {"/cgu.html", "/confidentialite.html"},
-    "images-sans-alt": {"/"},
+    "images-sans-alt": {"/"},   # pas /contact.html : son image sans alt est le repli d'une vidéo
     "adresse-soulignement": {"/Infos_Pratiques.html"},
     "adresse-majuscules": {"/Infos_Pratiques.html"},
-    "adresse-parametres": {"/actualites.html?page=2"},
+    "adresse-parametres": {"/actualites.html?tri=date"},   # pas la page 2 de la liste, pagination normale
     "adresse-longue": {LONGUE},
-    "lang-absent": {"/actualites.html", "/actualites.html?page=2"},
+    "lang-absent": {"/actualites.html", "/actualites.html?page=2", "/actualites.html?tri=date"},
     "viewport-absent": {"/lente.html"},
     "donnees-structurees-invalides": {"/lente.html"},
     "reperes-absents": {"/lente.html"},
@@ -81,14 +81,14 @@ SEO["opengraph-incomplet"] = INDEXABLES - {"/"}
 SEO["donnees-structurees-absentes"] = INDEXABLES - {"/", "/profond/2.html"}
 SEMANTIQUE = {"/": ("Organization, WebSite", ""), "/profond/2.html": ("WebPage (microdonnées)", "og:title, og:description, og:image"),
               "/lente.html": ("", "viewport, og:title, og:description, og:image, données structurées, header, nav, footer")}
-PAGES_200 = 23      # pages HTML en 200, reprises par les autres outils
-SEO_RESUME = {"pages_html": 26, "pages_sitemap_seules": 3, "redirections": 3, "orphelines": 2, "profondeur_max": 4}
+PAGES_200 = 24      # pages HTML en 200, reprises par les autres outils
+SEO_RESUME = {"pages_html": 27, "pages_sitemap_seules": 3, "redirections": 3, "orphelines": 2, "profondeur_max": 4}
 EXCLUES = ("replytocom", "/feed/", "wp-login")   # config/exclusions_pages.txt : jamais explorées ni auditées
 # config/adresses_action.txt : ouvrent une commande, remplissent le panier ou déconnectent ; aucun outil ne doit
 # les demander (tests/verifier.sh le contrôle dans le journal du serveur). Adresses de tests/site-temoin/index.html.
 ACTIONS = ("/buy/", "/cart/add", "add-to-cart=", "/panier?add=1", "/user/logout")
 # Règles axe attendues : règle → pages
-AXE = {"image-alt": 1, "label": 1, "color-contrast": 1, "link-name": 1, "document-title": 2, "html-has-lang": 2,
+AXE = {"image-alt": 1, "label": 1, "color-contrast": 1, "link-name": 1, "document-title": 3, "html-has-lang": 3,
        "meta-refresh": 1}
 
 
@@ -170,7 +170,11 @@ class Verification:
         r = self.lire_json("liens/resume.json")
         casses = {urllib.parse.urlsplit(l["lien"]).path for l in self.lire_csv("liens/liens_casses.csv")}
         self.exiger("/page-absente.html" in casses, f"liens : /page-absente.html absent des liens cassés ({sorted(casses)})")
+        self.exiger(casses == {"/page-absente.html", "/erreur-serveur", "/feed/", "/se-connecter"}, f"liens cassés : {sorted(casses)}")
         a_verifier = {urllib.parse.urlsplit(l["lien"]).path: l["famille"] for l in self.lire_csv("liens/a_verifier.csv")}
+        # adresse d'envoi (POST) du formulaire de contact.html : lychee la demande en GET, son erreur ne dit rien
+        self.exiger("formulaire" in a_verifier.get("/envoyer", ""), f"liens : /envoyer devrait être une adresse de formulaire à vérifier "
+                    f"({a_verifier.get('/envoyer')})")
         # 429 : refus temporaire « à vérifier », pas un lien cassé ; défi par cookie : franchi grâce à la boîte à cookies
         self.exiger("/surcharge.xml" not in casses and "refus temporaire" in a_verifier.get("/surcharge.xml", ""),
                     f"liens : /surcharge.xml (429) devrait être un refus temporaire à vérifier ({a_verifier.get('/surcharge.xml')})")
@@ -193,6 +197,8 @@ class Verification:
         # texte sur une image : axe ne peut pas trancher, le kit le range « à vérifier » et non en défaut
         self.exiger(any(l["regle"] == "color-contrast" and l["impact"] == "à vérifier" for l in lignes),
                     "accessibilité : le texte sur une image devrait être un contraste « à vérifier »")
+        # contact.html : trois textes animés, invisibles pour axe seul ; les deux premiers sont affichés avant la mesure
+        self.exiger(r.get("textes_masques") == 1, f"accessibilité : {r.get('textes_masques')} texte(s) masqué(s) au lieu de 1")
         for regle, pages in AXE.items():
             self.exiger(regles.get(regle) == pages, f"accessibilité : {regle} sur {regles.get(regle, 0)} page(s) au lieu de {pages}")
         nouvelles = set(regles) - set(AXE)
@@ -204,7 +210,9 @@ class Verification:
     def inventaire(self):
         r = self.lire_json("inventaire/resume.json")
         self.exiger(r.get("pages_analysees") == PAGES_200, f"inventaire : {r.get('pages_analysees')} pages au lieu de {PAGES_200}")
-        self.exiger(r.get("sans_lang") == 2, f"inventaire : {r.get('sans_lang')} page(s) sans langue au lieu de 2")
+        self.exiger(r.get("sans_lang") == 3, f"inventaire : {r.get('sans_lang')} page(s) sans langue au lieu de 3")
+        images = {c: r.get(c) for c in ("images", "images_non_pesees", "images_sitemap")}   # logo.svg, compté une fois
+        self.exiger(images == {"images": 1, "images_non_pesees": 0, "images_sitemap": 0}, f"inventaire : {images}")
         self.exiger(r.get("liens_ancre_vide", 0) >= 1, "inventaire : aucun lien sans texte relevé")
 
     def mesures(self):
@@ -238,7 +246,7 @@ class Verification:
         for titre in ("Vitesse d'affichage", "Référencement naturel", "Liens cassés", "Accessibilité",
                       "Sécurité, domaine et DNS", "Méthode et outils", "Canonique vers une page en erreur ou redirigée",
                       "Balisage sémantique", "Champs manquants, page par page", "Ergonomie sur téléphone",
-                      "Zones à toucher assez grandes et espacées"):
+                      "Zones à toucher assez grandes et espacées", "Images des pages"):
             self.exiger(titre in texte, f"synthèse : « {titre} » absent du PDF")
         self.exiger("Erreur :" not in texte, "synthèse : une section a échoué (« Erreur : » dans le PDF)")
         self.exiger("Relevés incomplets" not in texte, "synthèse : relevés incomplets signalés sur le site témoin")
