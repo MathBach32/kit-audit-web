@@ -80,7 +80,7 @@ def adresses_formulaires(dossier):
             return []
     formulaires = colonnes("formulaires.csv", "adresse", "methode")
     ouvertes = {a for a, methode in formulaires if methode == "GET"} | {c for c, in colonnes("liens.csv", "cible")}
-    return {a for a, methode in formulaires if methode != "GET"} - ouvertes
+    return {a for a, _ in formulaires} - ouvertes
 
 
 def famille(url):

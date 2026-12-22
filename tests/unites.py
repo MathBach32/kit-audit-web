@@ -28,6 +28,7 @@ RACINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RACINE / "lib"))
 os.environ["PATH"] = f"{RACINE}/.venv/bin:{Path.home()}/.local/bin:{os.environ['PATH']}"
 
+import a11y_resume  # noqa: E402
 import inventaire  # noqa: E402
 import kit  # noqa: E402
 import liens_resume  # noqa: E402
@@ -262,6 +263,28 @@ def controle_synthese_des_images():
             texte = s.sections[0][1]
             erreurs += [f"{sorted(ajout)} : « {v} » absent" for v in voulus if v not in texte] + [f"{sorted(ajout)} : « {v} » présent" for v in exclus if v in texte]
     return erreurs
+
+
+def controle_resume_accessibilite():
+    """Un texte masqué au moment du test et un cas qu'axe n'a pas tranché sont « à vérifier » : ni défauts, ni pages à problème."""
+    def constat(code, impact="serious", **extra):
+        return {"code": code, "message": "", "selector": "p", "context": "<p>", "runnerExtras": {"impact": impact, **extra}}
+    p = "https://e.example/"
+    resultats = {p: [constat("color-contrast"), constat("color-contrast", needsFurtherReview=True, masque=True)], p + "saine": [],
+                 p + "animee": [constat("color-contrast", needsFurtherReview=True, masque=True), constat("frame-tested")], p + "panne": [{"message": "délai dépassé"}]}
+    with tempfile.TemporaryDirectory() as d:
+        dossier = _dossier(d, "accessibilite")
+        (dossier / "pa11y.json").write_text(json.dumps({"results": resultats}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            a11y_resume.resume(dossier)
+        r = json.loads((dossier / "resume.json").read_text(encoding="utf-8"))
+        s = synthese.Synthese(d)
+        s.accessibilite()
+        texte = s.sections[0][1]
+    lu = {c: r[c] for c in ("pages_testees", "pages_en_echec", "pages_sans_probleme", "textes_masques")} | {c: r["par_impact"][c] for c in ("grave", "à vérifier")}
+    attendu = {"pages_testees": 4, "pages_en_echec": 1, "pages_sans_probleme": 2, "textes_masques": 2, "grave": 1, "à vérifier": 3}
+    return ([] if lu == attendu else [f"résumé : {lu}"]) + [f"synthèse : « {v} » absent" for v in (
+        "1 problèmes relevés et 3 points à vérifier ; 2 pages sans problème détecté, 1 pages non testées", "2 texte(s) qui n'apparaissent qu'au défilement") if v not in texte]
 
 
 def controle_h1_alt_et_listes():

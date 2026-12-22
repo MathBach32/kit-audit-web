@@ -131,7 +131,8 @@ def resume(dossier):
     pages = set((r.get("results") or {}).keys())
     synthese = {
         "pages_testees": len(pages), "pages_en_echec": len({e["page"] for e in echecs}),
-        "pages_sans_probleme": len(pages - {p["page"] for p in problemes} - {e["page"] for e in echecs}),
+        # un point « à vérifier » n'est pas un défaut constaté
+        "pages_sans_probleme": len(pages - {p["page"] for p in problemes if p["impact"] != "info"} - {e["page"] for e in echecs}),
         "problemes": len(problemes), "regles": len({code for code, _ in regles}),
         "par_impact": {IMPACTS_FR[k]: sum(1 for p in problemes if p["impact"] == k) for k in IMPACTS},
         "textes_masques": sum(bool((i.get("runnerExtras") or {}).get("masque")) for l in (r.get("results") or {}).values() for i in l),

@@ -462,7 +462,7 @@ class Synthese:
         classes = {"critique": "critique", "grave": "grave", "modéré": "modere", "mineur": "mineur"}
         info = r["par_impact"].get("à vérifier", 0)
         contenu = (f"<p>{r['pages_testees']} pages testées avec axe (norme WCAG 2.1 AA) : {r['problemes'] - info} problèmes relevés"
-                   + (f" et {info} contenus intégrés à vérifier" if info else "")
+                   + (f" et {info} points à vérifier" if info else "")
                    + f" ; {r['pages_sans_probleme']} pages sans problème détecté"
                    + (f", {r['pages_en_echec']} pages non testées (erreur)" if r["pages_en_echec"] else "") + ".</p>"
                    '<p class="petit">Un test automatique ne détecte qu\'une partie des difficultés : la navigation au clavier, '
