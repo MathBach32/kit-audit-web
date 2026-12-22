@@ -35,7 +35,7 @@ pages="$(pages_a_auditer)"
 LENT="1s"; [ "$ALLURE" = lente ] && LENT="2s"   # débit de la nouvelle tentative
 LYCHEE="${KIT_LYCHEE:-lychee}"   # tests : KIT_LYCHEE désigne un faux lychee (panne simulée)
 # Adresses qui agissent dès qu'on les ouvre (achat immédiat, ajout au panier, déconnexion) : jamais demandées.
-# lychee suit aussi les balises <link> : sans cette liste, il ouvre une commande par fiche produit de Shopify.
+# lychee suit aussi les balises <link> : sans cette liste, il ouvre une page de paiement par fiche produit de Shopify.
 EXCLUSIONS=()
 while IFS= read -r motif; do EXCLUSIONS+=(--exclude "$motif"); done < <(pages_restantes "$KIT_RACINE/config/adresses_action.txt")
 [ "${#EXCLUSIONS[@]}" -gt 0 ] || echec "config/adresses_action.txt absent ou vide : le relevé ouvrirait des paniers"

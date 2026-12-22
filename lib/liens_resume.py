@@ -131,7 +131,7 @@ def motifs_redirigees(dossier):
     paramètres : relevées par l'exploration (redirections.csv) et par bin/inventaire. Scrapy échappe « [ », « | », « ^ »…,
     que lychee laisse parfois tels quels : reconnus des deux façons. Un site peut avoir une telle adresse par produit :
     réunies par lots, début commun en facteur, car lychee refuse un ensemble d'expressions trop volumineux (VOLUME_MOTIFS).
-    Celles que config/adresses_action.txt désigne déjà n'y sont pas."""
+    N'y sont pas celles que config/adresses_action.txt désigne déjà, même suivies d'une ancre ou d'un « ? »."""
     vers_action = redirigees(dossier)
     if not vers_action:
         return []
@@ -141,18 +141,24 @@ def motifs_redirigees(dossier):
                if forme(adresse) in vers_action for e in ecritures.split()}
     ecrites |= {safe_url_string(c) for c, in colonnes(audit / "inventaire" / "liens.csv", "cible") if forme(c) in vers_action}
 
+    echappes, signe = re.compile("%(5[B-E]|60|7[B-D])", re.I), lambda m: chr(int(m.group(1), 16))
+
     def motif(texte):
-        return re.sub("%(5[B-E]|60|7[B-D])", lambda m: f"(?:{m.group()}|{re.escape(chr(int(m.group(1), 16)))})", re.escape(texte), flags=re.I)
+        return echappes.sub(lambda m: f"(?:{m.group()}|{re.escape(signe(m))})", re.escape(texte))
+
+    def designee(e):   # sous toutes les écritures que son motif reconnaîtrait
+        return all(adresses_action().search(v + fin) for v in (e, echappes.sub(signe, e)) for fin in (("", "#") if "?" in e else ("", "#", "?")))
 
     ecrites = vers_action | {PORT_PAR_DEFAUT.sub(r"\1\2", e) for e in ecrites}
-    textes, motifs = sorted(e for e in ecrites if not adresses_action().search(e)), []
+    textes, motifs = sorted(e for e in ecrites if not designee(e)), []
     for n in range(0, len(textes), 20):
         lot = textes[n:n + 20]
         debut = re.sub("%.?$", "", os.path.commonprefix(lot))   # sans couper un signe échappé
         motifs.append(f"^{motif(debut)}(?:{'|'.join(motif(t[len(debut):]) for t in lot)})" + r"\??(?:#|$)")
     if sum(map(len, motifs)) > VOLUME_MOTIFS:
-        raise ValueError(f"{len(textes)} adresses redirigent vers un ajout au panier ou une déconnexion, trop pour les écarter une à une. "
-                         "Ajouter à config/adresses_action.txt une expression qui les désigne toutes. Exemple d'adresse : " + textes[0])
+        raise ValueError(f"{len({forme(t) for t in textes})} adresses redirigent vers un ajout au panier ou une déconnexion, trop pour les écarter "
+                         "une à une. Ajouter à config/adresses_action.txt une expression qui les désigne toutes, comme l'indique son en-tête. "
+                         "Exemple d'adresse : " + textes[0])
     return motifs
 
 

@@ -84,7 +84,7 @@ SEMANTIQUE = {"/": ("Organization, WebSite", ""), "/profond/2.html": ("WebPage (
 PAGES_200 = 24      # pages HTML en 200, reprises par les autres outils
 SEO_RESUME = {"pages_html": 27, "pages_sitemap_seules": 3, "redirections": 4, "orphelines": 2, "profondeur_max": 4}
 EXCLUES = ("replytocom", "/feed/", "wp-login")   # config/exclusions_pages.txt : jamais explorées ni auditées
-# config/adresses_action.txt : ouvrent une commande, remplissent le panier ou déconnectent ; aucun outil ne doit
+# config/adresses_action.txt : ouvrent une page de paiement, remplissent le panier ou déconnectent ; aucun outil ne doit
 # les demander (tests/verifier.sh le contrôle dans le journal du serveur). Adresses de tests/site-temoin/index.html, où
 # /offre-du-jour redirige vers l'une d'elles : seule l'exploration, qui ne suit pas les redirections, la demande.
 ACTIONS = ("/buy/", "/cart/add", "add-to-cart=", "/panier?add=1", "/user/logout")

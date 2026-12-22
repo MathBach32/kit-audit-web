@@ -181,6 +181,37 @@ def controle_redirection_vers_une_action():
     return erreurs
 
 
+@contextlib.contextmanager
+def expression_ajoutee(motif):
+    """Fait croire à lib/liens_resume.py que config/adresses_action.txt contient aussi motif."""
+    d_origine = liens_resume.adresses_action
+    liens_resume.adresses_action = lambda: re.compile(f"{d_origine().pattern}|{motif}")
+    try:
+        yield
+    finally:
+        liens_resume.adresses_action = d_origine
+
+
+def controle_expression_ajoutee_aux_adresses_action():
+    """Adresse qui mène au panier : elle n'a plus son propre motif quand une expression ajoutée la désigne, mais seulement si
+    celle-ci l'écarte sous toutes les écritures que lychee peut lire (ancre, « ? » final, crochets échappés ou non)."""
+    erreurs = []
+    for ecrite, variantes, expressions in (
+            ("/promo/12", ("", "#avis", "?"), {"/promo/": 0, "/promo/[0-9]+([?#]|$)": 0, "/promo/[0-9]+$": 1, "/promo/[0-9]+(#|$)": 1, "/autre/": 1}),
+            ("/ajout?o[id]=1", ("", "#avis"), {"/ajout[?]": 0, r"/ajout[?]o(\[|%5B)id(\]|%5D)=[0-9]+([&#]|$)": 0, "/ajout[?]o%5Bid%5D=": 1, r"/ajout[?]o\[id\]=": 1,
+                                                  r"/ajout[?]o(\[|%5B)id(\]|%5D)=[0-9]+$": 1})):
+        with tempfile.TemporaryDirectory() as d:
+            inventaire.ecrire_csv(_dossier(d, "seo") / "redirections.csv", [{"adresse": seo_advertools.normaliser(B + ecrite), "vers": B + "/cart/add?id=1"}],
+                                  ["adresse", "vers", "destination_finale"])
+            for expression, attendus in expressions.items():
+                with expression_ajoutee(expression):
+                    motifs = liens_resume.motifs_redirigees(_dossier(d, "liens"))
+                vus = gardees_par_lychee([B + ecrite + v for v in variantes] + [B + "/temoin"], [expression, *motifs])
+                if len(motifs) != attendus or vus != {B + "/temoin"}:
+                    erreurs.append(f"{expression} : {len(motifs)} motif(s), lychee vérifierait {sorted(vus)}")
+    return erreurs
+
+
 def controle_releve_des_liens_sans_panier():
     """bin/liens de bout en bout, en reprise, sur un serveur local : ni le lien ni la page que l'exploration a vus mener au panier
     ne sont ouverts. Une adresse d'achat par produit : écartées ensemble, dans la limite de ce que lychee accepte ; au-delà,
@@ -221,14 +252,10 @@ def controle_releve_des_liens_sans_panier():
         if code or "/ok" not in demandes or not 0.9 * liens_resume.VOLUME_MOTIFS < volume <= liens_resume.VOLUME_MOTIFS or vus != {racine + "/ok"}:
             erreurs.append(f"{n} adresses, {volume} signes : code {code}, {sorted(demandes)}, {len(vus)} gardées, {dit[-300:]}")
         code, dit, demandes = relever(menent + produits)
-        if not code or "/ok" in demandes or "config/adresses_action.txt" not in dit:
+        if not code or "/ok" in demandes or "config/adresses_action.txt" not in dit or f" {2 * n + 2} adresses " not in dit:
             erreurs.append(f"{2 * n} adresses : code {code}, {sorted(demandes)}, {dit[-300:]}")
-        d_origine = liens_resume.adresses_action
-        liens_resume.adresses_action = lambda: re.compile(d_origine().pattern + "|/acheter[?]")   # conseil du message suivi
-        try:
+        with expression_ajoutee("/acheter[?]"):   # conseil du message suivi
             motifs = liens_resume.motifs_redirigees(dossier)
-        finally:
-            liens_resume.adresses_action = d_origine
         if len(motifs) != 1 or "/promo" not in motifs[0]:
             erreurs.append(f"expression ajoutée : encore {len(motifs)} motifs")
     return erreurs
