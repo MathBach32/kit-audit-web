@@ -149,6 +149,18 @@ pause_page() {
 # pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides).
 pages_restantes() { grep -v '^\s*\(#\|$\)' "$1"; }
 
+# garder_pages : retire de $SORTIE/pages.txt les adresses qui ne sont pas des pages HTML (agents.md de Shopify : la reprise
+# le redemanderait sans fin) ou qui agissent dès qu'on les ouvre (/cart/add…), retenues par une version antérieure du kit
+# ou données par --pages. S'il n'en reste aucune, l'accueil ; si le filtre échoue, la liste est laissée telle quelle.
+garder_pages() {
+  local pages ecartees
+  pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" || return 0
+  pages="${pages:-$SITE_URL}"
+  ecartees="$(grep -vxFf <(printf '%s\n' "$pages") <(pages_restantes "$SORTIE/pages.txt"))" || return 0   # rien à écarter
+  printf '%s\n' "$pages" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
+  journal "écartée(s), car ce ne sont pas des pages HTML ou elles agissent dès qu'on les ouvre : $(paste -sd ' ' <<< "$ecartees")"
+}
+
 # urls_sitemap : chemin du fichier (mis en cache dans le dossier d'audit) des pages du sitemap.
 urls_sitemap() {
   local f="$DOSSIER_AUDIT/urls_sitemap.txt"
@@ -173,10 +185,11 @@ pages_a_auditer() {
     : > "$SORTIE/pages-nouvelles.txt"
     if [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       local place=$(( ${OPTS[--max]:-100000} - $(wc -l < "$SORTIE/pages.txt") ))
-      [ "$place" -gt 0 ] && grep -v '^\s*\(#\|$\)' "$DOSSIER_AUDIT/.pages-apparues" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
+      [ "$place" -gt 0 ] && "$PYTHON" -m kit pages "$DOSSIER_AUDIT/.pages-apparues" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
       cat "$SORTIE/pages-nouvelles.txt" >> "$SORTIE/pages.txt"
       [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) trouvée(s) par l'exploration reprise, ajoutée(s)"
     fi
+    garder_pages
     echo "$SORTIE/pages.txt"
     return 0
   fi
@@ -185,6 +198,7 @@ pages_a_auditer() {
   else
     echo "$SITE_URL" > "$SORTIE/pages.txt"
   fi
+  garder_pages
   journal "$(wc -l < "$SORTIE/pages.txt") page(s) à auditer (source : ${source:-accueil seule})"
   echo "$SORTIE/pages.txt"
 }
@@ -193,17 +207,7 @@ pages_a_auditer() {
 # (en reprise, la liste de l'exécution précédente de l'outil).
 pages_types() {
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
-    # adresse qui n'est pas une page (agents.md de Shopify, retenu par une version antérieure du kit) :
-    # écartée, sinon la reprise la redemanderait sans fin (Lighthouse : NOT_HTML)
-    # (liste laissée telle quelle si le filtre échoue ou n'y trouve aucune page)
-    local pages ecartees
-    if pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" && [ -n "$pages" ]; then
-      ecartees="$(grep -vxFf <(printf '%s\n' "$pages") <(pages_restantes "$SORTIE/pages.txt"))"
-      if [ -n "$ecartees" ]; then
-        printf '%s\n' "$pages" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
-        journal "écartée(s) des pages à mesurer, car ce ne sont pas des pages HTML : $(paste -sd ' ' <<< "$ecartees")"
-      fi
-    fi
+    garder_pages
     echo "$SORTIE/pages.txt"; return 0
   fi
   if [ -n "${OPTS[--pages]:-}" ]; then
@@ -216,6 +220,7 @@ pages_types() {
       echo "$SITE_URL" > "$SORTIE/pages.txt"
     fi
   fi
+  garder_pages
   echo "$SORTIE/pages.txt"
 }
 

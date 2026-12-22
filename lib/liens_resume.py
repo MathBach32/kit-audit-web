@@ -13,6 +13,8 @@
     moins SEUIL_BLOCAGE liens internes ont été refusés (429 ou 503 : blocage par le pare-feu de
     l'hébergeur), les pages qui contiennent ces liens et qui n'ont pas déjà été revérifiées une à une
     (pages_reverifiees.txt)
+  python3 -m liens_resume redirections DOSSIER
+    expressions (--exclude de lychee) des adresses qui redirigent vers une adresse d'action (redirigees)
 """
 import csv
 import json
@@ -71,19 +73,42 @@ def refus_robot(code, lien):
         return False
 
 
+def colonnes(fichier, *champs):
+    """Colonnes d'un fichier CSV du dossier d'audit, ligne par ligne ; rien s'il manque ou ne se lit pas."""
+    try:
+        with open(fichier, newline="", encoding="utf-8") as f:
+            return [tuple(l[c] for c in champs) for l in csv.DictReader(f)]
+    except (OSError, KeyError, ValueError, csv.Error):
+        return []
+
+
+def forme(adresse):
+    """Adresse sous une forme commune au HTML et à lychee : hôte en minuscules, accents et espaces échappés, sans fragment."""
+    try:
+        from w3lib.url import canonicalize_url   # import tardif : seul ce contrôle en a besoin
+        return canonicalize_url(adresse)
+    except (ImportError, ValueError):   # sans l'environnement .venv, ou adresse mal formée
+        return adresse.split("#")[0]
+
+
 def adresses_formulaires(dossier):
-    """Adresses où des formulaires s'envoient (POST) et qu'aucun lien ne vise, d'après bin/inventaire ; vide sans lui.
-    lychee les demande en GET, comme un lien, et reçoit souvent un code d'erreur (404, 405…) qui ne dit rien du formulaire.
-    Un formulaire en GET (recherche) s'ouvre, lui, à cette adresse même : son erreur est réelle."""
-    def colonnes(nom, *champs):
-        try:
-            with open(Path(dossier).parent / "inventaire" / nom, newline="", encoding="utf-8") as f:
-                return [tuple(l[c] for c in champs) for l in csv.DictReader(f)]
-        except (OSError, KeyError):
-            return []
-    formulaires = colonnes("formulaires.csv", "adresse", "methode")
-    ouvertes = {a for a, methode in formulaires if methode == "GET"} | {c for c, in colonnes("liens.csv", "cible")}
+    """Adresses (forme) où des formulaires s'envoient (POST) et qu'aucun lien ne vise, d'après bin/inventaire ; vide sans
+    lui. lychee les demande en GET, comme un lien, et reçoit souvent un code d'erreur (404, 405…) qui ne dit rien du
+    formulaire. Un formulaire en GET (recherche) s'ouvre, lui, à cette adresse même : son erreur est réelle."""
+    d = Path(dossier).parent / "inventaire"
+    formulaires = [(forme(a), methode) for a, methode in colonnes(d / "formulaires.csv", "adresse", "methode")]
+    if not formulaires:
+        return set()
+    ouvertes = {a for a, methode in formulaires if methode == "GET"} | {forme(c) for c, in colonnes(d / "liens.csv", "cible")}
     return {a for a, _ in formulaires} - ouvertes
+
+
+def redirigees(dossier):
+    """Adresses que l'exploration (bin/seo, redirections.csv) a vues rediriger vers une adresse qui agit dès qu'on l'ouvre
+    (config/adresses_action.txt). lychee, qui suit les redirections, l'ouvrirait : bin/liens les écarte aussi."""
+    return {adresse for adresse, *suite in
+            colonnes(Path(dossier).parent / "seo" / "redirections.csv", "adresse", "vers", "destination_finale")
+            if any(adresses_action().search(u or "") for u in suite)}
 
 
 def famille(url):
@@ -155,7 +180,8 @@ def a_reverifier(dossier, site):
     pages = {}
     if (d / "pages_non_verifiees.txt").is_file():
         for page in (d / "pages_non_verifiees.txt").read_text(encoding="utf-8").split():
-            pages[page] = "page non vérifiée (refus du serveur ou relevé interrompu)"
+            if not adresses_action().search(page):   # retenue par une version antérieure du kit
+                pages[page] = "page non vérifiée (refus du serveur ou relevé interrompu)"
     try:
         r = json.loads((d / "lychee.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -168,7 +194,7 @@ def a_reverifier(dossier, site):
              if l["interne"] and str(l["code"]) in ("429", "503") and l["page"] not in reverifiees]
     if len({l["lien"] for l in refus}) < SEUIL_BLOCAGE:
         return pages   # une ressource qui refuse toujours les robots (flux protégé) n'est pas un blocage
-    for page, n in Counter(l["page"] for l in refus).items():
+    for page, n in Counter(l["page"] for l in refus if not adresses_action().search(l["page"])).items():
         pages.setdefault(page, f"{n} lien{'s' if n > 1 else ''} interne{'s' if n > 1 else ''} refusé{'s' if n > 1 else ''} (429 ou 503)")
     return pages
 
@@ -188,13 +214,14 @@ def principal(dossier, site):
         l["detail"] = details[l["lien"], l["code"]]
         if refus_temporaire(l["code"]):
             refus.append({**l, "nature": "refus temporaire", "famille": REFUS_TEMPORAIRE})
-        elif l["code"] and l["lien"].split("#")[0] in formulaires:   # sans code, le serveur n'existe pas ou ne répond pas : cassé
+        elif l["code"] and forme(l["lien"]) in formulaires:   # sans code, le serveur n'existe pas ou ne répond pas : cassé
             autres.append({**l, "nature": "formulaire", "famille": FORMULAIRE})
         elif not l["interne"] and refus_robot(l["code"], l["lien"]):
             autres.append({**l, "nature": "refus au robot"})
         else:
             casses.append(l)
-    exclus = list(lignes(r.get("excluded_map"), site, "anti-robots"))
+    vers_action = redirigees(d)
+    exclus = [l for l in lignes(r.get("excluded_map"), site, "anti-robots") if l["lien"] not in vers_action]
     a_verifier = [l for l in exclus if not NON_A_VERIFIER.search(l["lien"])]
     a_verifier += list(lignes(r.get("timeout_map"), site, "délai dépassé")) + refus + autres
     ecrire(d / "liens_casses.csv", casses)
@@ -214,7 +241,7 @@ def principal(dossier, site):
         "refus_temporaires": len({l["lien"] for l in refus}),
         # écartées de lychee (excluded_map) : jamais ouvertes, contrairement au relevé d'une version antérieure
         "adresses_action": len({l["url"] for ls in (r.get("excluded_map") or {}).values() for l in ls
-                                if adresses_action().search(l["url"])}),
+                                if adresses_action().search(l["url"]) or l["url"] in vers_action}),
         "pages_non_verifiees": [l.strip() for l in (d / "pages_non_verifiees.txt").read_text(encoding="utf-8").splitlines()
                                 if l.strip()] if (d / "pages_non_verifiees.txt").exists() else [],
     }
@@ -230,6 +257,9 @@ if __name__ == "__main__":
         sys.exit(fusionner(sys.argv[2]))
     if len(sys.argv) == 4 and sys.argv[1] == "a-reverifier":
         print("".join(p + "\n" for p in a_reverifier(sys.argv[2], sys.argv[3])), end="")
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "redirections":
+        print("".join(f"^{re.escape(a)}$\n" for a in sorted(redirigees(sys.argv[2]))), end="")
         sys.exit(0)
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
