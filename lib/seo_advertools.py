@@ -70,6 +70,7 @@ MOTS_H2 = 300                    # au-delà, un texte sans intertitre est signal
 PROFONDEUR_MAX = 3
 LENTEUR_S = 1.5
 ADRESSE_MAX = 115
+PAGINATION = {"page", "paged"}   # paramètres du numéro de page d'une liste (Shopify, WordPress)
 PROCHE = 0.9                     # similarité (Jaccard sur des groupes de 5 mots) des contenus presque identiques
 SOFT_404 = re.compile(r"\berreur\s*404\b|^\W*404\b|\bpage\s+(est\s+)?(introuvable|non\s+trouv|inexistante)"
                       r"|cette page n[’']existe (plus|pas)|\b(page\s+)?not\s+found\b", re.I)
@@ -82,7 +83,11 @@ XPATH = {
     "titres_avant_h2": "count((//h2)[1]/preceding::*[self::h3 or self::h4 or self::h5 or self::h6])",
     "liens_sans_texte": "count(//a[@href][not(normalize-space(string(.)))][not(.//img[normalize-space(@alt)])]"
                         "[not(normalize-space(@aria-label))][not(normalize-space(@title))])",
-    "images_sans_alt": "count(//img[not(@alt)])",
+    # H1 fait d'une image (logo) : le nom qu'en lisent les moteurs et les lecteurs d'écran, texte de remplacement compris
+    "nom_h1": "normalize-space((//h1[not(normalize-space(string(.)))]/descendant-or-self::*/@*"
+              "[name()='aria-label' or (name()='alt' and parent::img)][normalize-space(.)])[1])",
+    # image de repli d'une vidéo (dans la balise video) : aucun navigateur actuel ne l'affiche
+    "images_sans_alt": "count(//img[not(@alt)][not(ancestor::video)])",
     # adresses commençant par // ; les indications de connexion (dns-prefetch, preconnect) n'en chargent rien
     "sans_protocole": "count(//*[starts-with(normalize-space(@href),'//') or starts-with(normalize-space(@src),'//')]"
                       "[not(self::link[contains(concat(' ',translate(normalize-space(@rel),'DNSPRFTCO','dnsprftco'),' '),' dns-prefetch ')"
@@ -169,6 +174,23 @@ def exclusions():
     """Expression des adresses à ne pas traiter comme des pages (config/exclusions_pages.txt), et de celles qui
     agissent dès qu'on les ouvre : ajout au panier, déconnexion (config/adresses_action.txt)."""
     return "|".join([*lire_liste(RACINE / "config/exclusions_pages.txt"), adresses_action().pattern])
+
+
+def suite_de_liste(u):
+    """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
+    première, ce que Google admet pour une pagination. ?page=1, elle, double la première page ; ?p= est l'identifiant
+    d'un article WordPress."""
+    p = urllib.parse.urlsplit(u)
+    numeros = [v for n, v in urllib.parse.parse_qsl(p.query) if n.lower() in PAGINATION] + re.findall(r"/page/(\d+)/?$", p.path)
+    return any(v.isdigit() and int(v) > 1 for v in numeros)
+
+
+def recherche_interne(u):
+    """Page de la recherche du site (/search, ?q=, ?s=) : son contenu dépend du visiteur, son titre ne vise aucun
+    résultat de moteur."""
+    p = urllib.parse.urlsplit(u)
+    return bool(re.search(r"/search(/[^/]+)?/?$", p.path, re.I)) or any(
+        n.lower() in ("q", "s") for n, _ in urllib.parse.parse_qsl(p.query, keep_blank_values=True))
 
 
 def cible_refresh(contenu, page):
@@ -613,7 +635,7 @@ def principal(url, dossier, max_pages=2000):
         u, un = l["url"], l["url_n"]
         statut = entier(l.get("status"))
         titre, desc = premier(l.get("title")), premier(l.get("description")) or premier(l.get("meta_desc"))
-        h1 = [h.strip() for h in morceaux(l.get("h1")) if h.strip()]
+        h1 = [h.strip() for h in morceaux(l.get("h1")) if h.strip()] or [n for n in [premier(l.get("nom_h1"))] if n]
         h2 = [h.strip() for h in morceaux(l.get("h2")) if h.strip()]
         texte = "" if pd.isna(l.get("body_text")) else str(l.get("body_text"))
         mots = len(re.findall(r"\w+", texte))
@@ -762,16 +784,18 @@ def principal(url, dossier, max_pages=2000):
             ajouter(u, "adresse-soulignement", chemin)
         if chemin != chemin.lower():
             ajouter(u, "adresse-majuscules", chemin)
-        if urllib.parse.urlsplit(u).query:
-            ajouter(u, "adresse-parametres", urllib.parse.urlsplit(u).query)
+        requete = urllib.parse.urlsplit(u).query
+        if requete and not (suite_de_liste(u) and {n.lower() for n, _ in urllib.parse.parse_qsl(requete, keep_blank_values=True)} <= PAGINATION):
+            ajouter(u, "adresse-parametres", requete)
         if len(u) > ADRESSE_MAX:
             ajouter(u, "adresse-longue", f"{len(u)} caractères")
 
-    # Doublons entre pages indexables
+    # Doublons entre pages indexables ; titres, descriptions et H1 d'une pagination ou de la recherche du site exceptés
     indexables = [p for p in pages if p["indexable"]]
+    a_comparer = [p for p in indexables if not suite_de_liste(p["url"]) and not recherche_interne(p["url"])]
     for champ, code in (("title", "title-double"), ("meta_description", "description-double"), ("h1", "h1-double")):
         groupes = defaultdict(list)
-        for p in indexables:
+        for p in a_comparer:
             if p[champ]:
                 groupes[p[champ].casefold()].append(p)
         for groupe in groupes.values():
