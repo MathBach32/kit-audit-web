@@ -29,7 +29,8 @@ IMPACTS_FR = {"critical": "critique", "serious": "grave", "moderate": "modéré"
 # (vidéo, publicité, formulaire externe) que axe n'a pas pu analyser ; à vérifier à la main.
 # De même, les cas qu'axe n'a pas pu trancher (needsFurtherReview : texte sur une image, éléments
 # superposés, flèche décorative) : pa11y les remonte comme des erreurs, ce ne sont pas des défauts
-# constatés.
+# constatés. lib/pa11y-runner-kit.js y range aussi le contraste d'un texte encore presque transparent
+# (masque : il n'apparaît qu'au défilement).
 REGLES_INFORMATIVES = {"frame-tested"}
 
 
@@ -133,6 +134,7 @@ def resume(dossier):
         "pages_sans_probleme": len(pages - {p["page"] for p in problemes} - {e["page"] for e in echecs}),
         "problemes": len(problemes), "regles": len({code for code, _ in regles}),
         "par_impact": {IMPACTS_FR[k]: sum(1 for p in problemes if p["impact"] == k) for k in IMPACTS},
+        "textes_masques": sum(bool((i.get("runnerExtras") or {}).get("masque")) for l in (r.get("results") or {}).values() for i in l),
         "echecs": echecs,
     }
     (d / "resume.json").write_text(json.dumps(synthese, ensure_ascii=False, indent=1), encoding="utf-8")
