@@ -159,13 +159,15 @@ def controle_redirection_vers_une_action():
             vus = gardees_par_lychee(promo + voisines + ecrites * bool(source), r.stdout.splitlines())
             if vus != set(voisines):
                 erreurs.append(f"écritures de « {source} » : lychee vérifierait {sorted(vus)} ({r.stderr[:200]})")
-        # deux adresses dont le début commun s'arrête au milieu d'un signe échappé (%5B, %5D)
-        lots = [B + "/lot?a=[1", B + "/lot?a=]1"]
-        inventaire.ecrire_csv(Path(d) / "seo/redirections.csv", [{"adresse": commune(u), "vers": panier, "destination_finale": "", "ecritures": safe_url_string(u)} for u in lots],
-                              ["adresse", "vers", "destination_finale", "ecritures"])
-        vus = gardees_par_lychee([*lots, B + "/lot"], liens_resume.motifs_redirigees(dossier))
-        if vus != {B + "/lot"}:
-            erreurs.append(f"signe échappé : lychee vérifierait {sorted(vus)}")
+        # début commun qui s'arrête au milieu d'un signe échappé (%5B, %5D) ; port par défaut, que lychee retire
+        for lot, autres in (([B + "/lot?a=[1", B + "/lot?a=]1"], []),
+                            (["http://127.0.0.1:80/lot", "https://127.0.0.1:443/lot?b=1&a=1"], ["http://127.0.0.1/lot", "https://127.0.0.1/lot?a=1&b=1"])):
+            inventaire.ecrire_csv(Path(d) / "seo/redirections.csv", [{"adresse": commune(u), "vers": panier, "destination_finale": "", "ecritures": safe_url_string(u)} for u in lot],
+                                  ["adresse", "vers", "destination_finale", "ecritures"])
+            vus = gardees_par_lychee([*lot, B + "/lot"], liens_resume.motifs_redirigees(dossier))
+            pages = liens_resume.sans_action([*lot, *autres, B + "/lot"], dossier)
+            if vus != {B + "/lot"} or pages != [B + "/lot"]:
+                erreurs.append(f"{lot} : lychee vérifierait {sorted(vus)}, pages gardées {pages}")
         inventaire.ecrire_csv(Path(d) / "seo/redirections.csv", lignes, champs)
         exclus = [lien(ecrites[0]), lien(B + "/%C3%A9t%C3%A9%201/"), lien(panier), lien("https://www.facebook.com/x")]
         lu, casses, verifier = resumer(dossier, excluded_map={B + "/": exclus})
@@ -221,6 +223,14 @@ def controle_releve_des_liens_sans_panier():
         code, dit, demandes = relever(menent + produits)
         if not code or "/ok" in demandes or "config/adresses_action.txt" not in dit:
             erreurs.append(f"{2 * n} adresses : code {code}, {sorted(demandes)}, {dit[-300:]}")
+        d_origine = liens_resume.adresses_action
+        liens_resume.adresses_action = lambda: re.compile(d_origine().pattern + "|/acheter[?]")   # conseil du message suivi
+        try:
+            motifs = liens_resume.motifs_redirigees(dossier)
+        finally:
+            liens_resume.adresses_action = d_origine
+        if len(motifs) != 1 or "/promo" not in motifs[0]:
+            erreurs.append(f"expression ajoutée : encore {len(motifs)} motifs")
     return erreurs
 
 
@@ -582,11 +592,13 @@ def controle_h1_alt_et_listes():
         erreurs.append(f"images sans alt : {sans_alt} au lieu de 1")
     # suite d'une liste seulement si sa première page est connue, sous l'une de ses adresses : sinon, une page numérotée
     codes = {**dict.fromkeys(("/", "/c", "/d?page=1", "/blog", "/e/", "/?tri=date", "/c?b=2&a=1", "/index.php", "/liste.php?cat=3", "/page", "/page/2024/", "/drupal",
-                              "/drupal?page=0", "/absente", "/renvoi"), 200), "/absente?page=0": 404, "/renvoi?page=0": 302, "/refusee": 429}
+                              "/drupal?page=0", "/absente", "/renvoi", "/limitee", "/muette"), 200),
+             "/absente?page=0": 404, "/renvoi?page=0": 302, "/refusee": 429, "/limitee?page=0": 429, "/muette?page=0": 0}
     statuts = {seo_advertools.normaliser("https://boutique.example" + c): code for c, code in codes.items()}
     listes = {"/c?page=2": "suite", "/c?page=1": "", "/d?page=2": "suite", "/blog/page/3/": "suite", "/blog/page/1/": "", "/e?page=2": "suite", "/page/2/": "suite",
               "/drupal?page=0": "", "/drupal?page=1": "suite", "/drupal?page=2": "suite", "/drupal?a=1&page=1": "",
               "/absente?page=1": "", "/absente?page=2": "suite", "/renvoi?page=1": "", "/refusee?page=2": "suite",
+              "/limitee?page=1": "suite", "/muette?page=1": "suite",
               "/?paged=4&tri=date": "suite", "/c?a=1&page=3&b=2": "suite", "/liste.php?cat=3&page=2": "suite", "/?p=12": "", "/page/contact": "",
               "/inconnue?page=2": "", "/inconnue/page/2/": "", "/index.php?page=2": "", "/page/2024/": "", "/c?page=2027123": "", "/c?page=²": "", "/c?page=deux": "", "/c?page=": "",
               "/search": "recherche", "/fr/search?q=a": "recherche", "/?s=": "recherche", "/fr/?s=mot": "recherche", "/search/mot/": "recherche", "/recherche?q=a": "recherche",
@@ -899,11 +911,11 @@ def controle_signature_renoncement():
             lus = {nom: refus_avant_arret(**r) for nom, r in {
                 "signature non reconnue": {}, "après dix pages": {"obtenues": 10}, "série de refus après 200 pages": {"obtenues": 200},
                 "même page, après 25 pages": {"obtenues": 25, "meme_page": True}, "200 pages d'une passe précédente": {"avant": 200},
-                "durée épuisée": {"obtenues": 200, "duree": 4}, "503": {"code": 503}, "429 ordinaire": {"redemandee": False}, "sans signature": {"signee": False}}.items()}
+                "durée épuisée": {"obtenues": 200, "duree": 4}, "durée épuisée au dernier refus d'une page": {"obtenues": 200, "duree": 63, "meme_page": True}, "503": {"code": 503}, "429 ordinaire": {"redemandee": False}, "sans signature": {"signee": False}}.items()}
     finally:
         logging.disable(logging.NOTSET)
     attendus = {"signature non reconnue": (3, True), "après dix pages": (3, True), "série de refus après 200 pages": (7, True), "même page, après 25 pages": (4, True),
-                "200 pages d'une passe précédente": (7, True), "durée épuisée": (4, False), "503": (7, False), "429 ordinaire": (7, False), "sans signature": (7, False)}
+                "200 pages d'une passe précédente": (7, True), "durée épuisée": (4, False), "durée épuisée au dernier refus d'une page": (7, False), "503": (7, False), "429 ordinaire": (7, False), "sans signature": (7, False)}
     return [] if lus == attendus else [f"refus avant l'arrêt, signature en cause : {lus}"]
 
 

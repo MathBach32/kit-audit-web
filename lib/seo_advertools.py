@@ -180,8 +180,8 @@ def suite_de_liste(u, statuts):
     """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
     première, ce que Google admet pour une pagination. La première page doit être connue, même refusée au robot (statuts :
     code reçu par chaque adresse de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme
-    index.php?page=2 ou /page/2024/. ?page=1, elle, double la première page, sauf si ?page=0 est servie : Drupal numérote
-    à partir de 0. ?p= est l'identifiant d'un article WordPress."""
+    index.php?page=2 ou /page/2024/. ?page=1, elle, double la première page, sauf si ?page=0 est servie, ou refusée au
+    robot : Drupal numérote à partir de 0. ?p= est l'identifiant d'un article WordPress."""
     p = urllib.parse.urlsplit(u)
     parametres = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
     autres = [(n, v) for n, v in parametres if n.lower() not in PAGINATION]
@@ -195,7 +195,7 @@ def suite_de_liste(u, statuts):
     def codes(*page):   # reçus par cette page de la liste, avec et sans barre finale
         return {statuts.get(normaliser(p._replace(path=c, query=urllib.parse.urlencode([*autres, *page])).geturl())) for c in (chemin, chemin + "/")} - {None}
 
-    return 200 in codes(("page", "0")) or numero > 1 and bool(codes() or codes(("page", "1")) or codes(("paged", "1")))
+    return bool(codes(("page", "0")) & {200, *REFUS}) or numero > 1 and bool(codes() or codes(("page", "1")) or codes(("paged", "1")))
 
 
 def recherche_interne(u):

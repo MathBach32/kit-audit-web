@@ -86,11 +86,16 @@ def colonnes(fichier, *champs):
         return []
 
 
+# Port par défaut écrit dans un lien (https://site.fr:443/x) : lychee le retire, Scrapy le garde
+PORT_PAR_DEFAUT = re.compile(r"^(?:(https://[^/?#]*):443|(http://[^/?#]*):80)(?=[/?#]|$)", re.I)
+
+
 def forme(adresse):
-    """Adresse sous une forme commune au HTML et à lychee : hôte en minuscules, accents et espaces échappés, sans fragment."""
+    """Adresse sous une forme commune au HTML et à lychee : hôte en minuscules, accents et espaces échappés, sans fragment ni
+    port par défaut."""
     try:
         from w3lib.url import canonicalize_url   # import tardif : seul ce contrôle en a besoin
-        return canonicalize_url(adresse)
+        return canonicalize_url(PORT_PAR_DEFAUT.sub(r"\1\2", adresse))
     except (ImportError, ValueError):   # sans l'environnement .venv, ou adresse mal formée
         return adresse.split("#")[0]
 
@@ -125,7 +130,8 @@ def motifs_redirigees(dossier):
     """Expressions, pour lychee, des adresses redirigees, sous toutes les écritures qu'en ont les pages, car il ne trie pas les
     paramètres : relevées par l'exploration (redirections.csv) et par bin/inventaire. Scrapy échappe « [ », « | », « ^ »…,
     que lychee laisse parfois tels quels : reconnus des deux façons. Un site peut avoir une telle adresse par produit :
-    réunies par lots, début commun en facteur, car lychee refuse un ensemble d'expressions trop volumineux (VOLUME_MOTIFS)."""
+    réunies par lots, début commun en facteur, car lychee refuse un ensemble d'expressions trop volumineux (VOLUME_MOTIFS).
+    Celles que config/adresses_action.txt désigne déjà n'y sont pas."""
     vers_action = redirigees(dossier)
     if not vers_action:
         return []
@@ -138,14 +144,15 @@ def motifs_redirigees(dossier):
     def motif(texte):
         return re.sub("%(5[B-E]|60|7[B-D])", lambda m: f"(?:{m.group()}|{re.escape(chr(int(m.group(1), 16)))})", re.escape(texte), flags=re.I)
 
-    textes, motifs = sorted(vers_action | ecrites), []
+    ecrites = vers_action | {PORT_PAR_DEFAUT.sub(r"\1\2", e) for e in ecrites}
+    textes, motifs = sorted(e for e in ecrites if not adresses_action().search(e)), []
     for n in range(0, len(textes), 20):
         lot = textes[n:n + 20]
         debut = re.sub("%.?$", "", os.path.commonprefix(lot))   # sans couper un signe échappé
         motifs.append(f"^{motif(debut)}(?:{'|'.join(motif(t[len(debut):]) for t in lot)})" + r"\??(?:#|$)")
     if sum(map(len, motifs)) > VOLUME_MOTIFS:
-        raise ValueError(f"{len(vers_action)} adresses redirigent vers un ajout au panier ou une déconnexion, trop pour les écarter une à une. "
-                         "Ajouter à config/adresses_action.txt une expression qui les désigne toutes. Exemple d'adresse : " + min(vers_action))
+        raise ValueError(f"{len(textes)} adresses redirigent vers un ajout au panier ou une déconnexion, trop pour les écarter une à une. "
+                         "Ajouter à config/adresses_action.txt une expression qui les désigne toutes. Exemple d'adresse : " + textes[0])
     return motifs
 
 
