@@ -35,16 +35,25 @@ CAUSES = [
     # Les refus 429 désignent aussi « blocage », par des indices bien plus nombreux que la seule ligne qui relève
     # la signature demandée (seo_advertools), d'où « precise ». Constaté sur une boutique Shopify en décembre 2026 :
     # fiches produit encore refusées au robot après 48 h sans requête, quelques-unes seulement à une autre reprise.
+    {"id": "signature_refusee", "precise": "blocage",
+     "libelle": "Signature de robot envoyée, mais refusée par le limiteur du site",
+     "motifs": [r"malgré la signature de robot"], "passagere": False, "poids": 5,
+     "explication": "L'audit a joint à ses requêtes la signature enregistrée pour ce site (Web Bot Auth), et le site a "
+                    "quand même répondu 429. D'après l'aide de Shopify, c'est le signe d'une signature non valable : mal "
+                    "recopiée, révoquée, ou créée pour un autre domaine (exemple.fr et www.exemple.fr en sont deux).",
+     "remede": "Demander au propriétaire du site une nouvelle signature, pour le nom exact du site (Shopify : Boutique en "
+               "ligne > Préférences > Crawler access), l'enregistrer avec bin/signature, puis reprendre."},
     {"id": "signature_robots", "precise": "blocage",
      "libelle": "Limiteur de robots du site (Cloudflare, Shopify…) : signature de robot exigée (Web Bot Auth)",
-     "motifs": [r"signature de robot", r"web-bot-auth"], "passagere": False, "poids": 5,
+     "motifs": [r"signature de robot", r"web-bot-auth"], "exclure": r"malgré la signature", "passagere": False, "poids": 5,
      "explication": "Le site répond 429 en demandant aux robots une signature (Web Bot Auth, en-tête Accept-Signature). "
                     "Ce limiteur refuse surtout le robot d'exploration, souvent sur le catalogue (fiches produit, "
                     "collections), alors qu'un navigateur obtient les mêmes pages : ralentir ou attendre ne suffit pas.",
      "remede": "Ne pas relancer l'exploration en boucle : une reprise plus tard n'obtient au mieux que quelques pages. "
-               "Les outils fondés sur Chrome (Lighthouse, Unlighthouse, captures) mesurent ces pages. Une exploration "
-               "complète demanderait que le kit signe ses requêtes (Web Bot Auth), ce qu'il ne sait pas encore faire, "
-               "et que le propriétaire du site accepte cette signature (Shopify : dans l'administration de la boutique)."},
+               "Demander au propriétaire du site une signature pour l'audit (Shopify : Boutique en ligne > Préférences > "
+               "Crawler access), l'enregistrer avec bin/signature, puis reprendre : l'exploration et la vérification des "
+               "liens la joindront à leurs requêtes. Les outils fondés sur Chrome (Lighthouse, Unlighthouse, captures) "
+               "mesurent ces pages sans elle."},
     {"id": "blocage", "libelle": "Blocage par le pare-feu de l'hébergeur (trop de requêtes du poste d'audit)",
      # 429 et 503 seulement comme codes de réponse (pas une durée ni un chemin qui contiendrait ces chiffres)
      "motifs": [r"(code|status|statut|HTTP|\[)\W{0,3}(429|503)\b", r"\b(429|503) (Too Many|Service Unavailable|Unknown Status)",
@@ -222,9 +231,12 @@ def sources(d, outil):
         yield "seo/scrapy.log", [l for l in lire(o / "scrapy.log", 4000) if re.search(r"ERROR|WARNING|status_count/(429|503)|Retrying", l)]
         try:   # relevé par seo_advertools dans les refus (en-tête Accept-Signature), lors de cette exécution
             r, d0 = o / "resume.json", o / ".debut"
-            if ((not d0.exists() or r.stat().st_mtime >= d0.stat().st_mtime)
-                    and json.loads(r.read_text(encoding="utf-8")).get("signature_robots_demandee")):
-                yield "seo/resume.json", ["refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth)"]
+            seo = json.loads(r.read_text(encoding="utf-8")) if not d0.exists() or r.stat().st_mtime >= d0.stat().st_mtime else {}
+            if seo.get("signature_robots_refusee"):
+                yield "seo/resume.json", ["refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth)"]
+            elif seo.get("signature_robots_demandee"):
+                yield "seo/resume.json", ["refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth)",
+                                          *filter(None, [seo.get("signature_robots_etat")])]
         except (OSError, ValueError, AttributeError):
             pass
     refus = []

@@ -41,7 +41,9 @@ tester() {
     attendre_acces || { retour=1; break; }
     n="$(find "$SORTIE/lots" -name '*.json' | wc -l)"
     "$PYTHON" -m a11y_resume config "$lot" "$SORTIE/configuration.json"
-    pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/lots/$n.json" 2>> "$SORTIE/journal.txt"
+    # NODE_PATH : pa11y y trouve le moteur « kit » de config/pa11y.json (lib/pa11y-runner-kit.js : axe, sans les
+    # faux défauts de contraste des textes animés)
+    NODE_PATH="$KIT_RACINE/lib${NODE_PATH:+:$NODE_PATH}" pa11y-ci --config "$SORTIE/configuration.json" --json < /dev/null > "$SORTIE/lots/$n.json" 2>> "$SORTIE/journal.txt"
     code=$?
     # pa11y ne voit pas le code de réponse : un site qui s'est mis à refuser l'accès pendant le lot
     # a pu être testé sur sa page de refus ; le lot est alors écarté, ses pages restent à tester. Le

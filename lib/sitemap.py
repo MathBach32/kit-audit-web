@@ -14,7 +14,7 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from kit import est_page, lire_liste, meme_site, normaliser_url, recuperer
+from kit import domaine, est_page, lire_liste, meme_site, normaliser_url, recuperer
 
 CANDIDATS = ("/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml", "/sitemap-index.xml")
 
@@ -88,7 +88,7 @@ def tout(url):
         pages += p
         images += i
     pages = [p for p in dict.fromkeys(pages) if est_page(p) and meme_site(p, url)]
-    return pages, list(dict.fromkeys(images)), sorted(vus)
+    return pages, [i for i in dict.fromkeys(images) if domaine(i)], sorted(vus)
 
 
 def pages_types(url, n, pages):

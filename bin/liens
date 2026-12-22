@@ -5,7 +5,9 @@
 #
 # Liens cassés (pages, images, scripts, liens externes) avec lychee, sur toutes les pages connues.
 # Les services qui bloquent les robots (Facebook, HelloAsso, wordpress.com/log-in, ?share=…) sont
-# exclus par config/lychee.toml et listés à part, « à vérifier dans un navigateur ».
+# exclus par config/lychee.toml et listés à part, « à vérifier dans un navigateur ». Les adresses qui
+# agissent dès qu'on les ouvre (ajout au panier, déconnexion : config/adresses_action.txt) ne sont ni
+# demandées ni listées.
 #
 # Usage : bin/liens URL [--pages FICHIER] [--max N] [--reprendre] [--dossier DOSSIER]
 #   --pages      pages à analyser (défaut : pages HTML trouvées par bin/seo, sinon le sitemap)
@@ -32,11 +34,24 @@ preparer_sortie liens
 pages="$(pages_a_auditer)"
 LENT="1s"; [ "$ALLURE" = lente ] && LENT="2s"   # débit de la nouvelle tentative
 LYCHEE="${KIT_LYCHEE:-lychee}"   # tests : KIT_LYCHEE désigne un faux lychee (panne simulée)
+# Adresses qui agissent dès qu'on les ouvre (achat immédiat, ajout au panier, déconnexion) : jamais demandées.
+# lychee suit aussi les balises <link> : sans cette liste, il ouvre une page de paiement par fiche produit de Shopify.
+EXCLUSIONS=()
+while IFS= read -r motif; do EXCLUSIONS+=(--exclude "$motif"); done < <(pages_restantes "$KIT_RACINE/config/adresses_action.txt")
+[ "${#EXCLUSIONS[@]}" -gt 0 ] || echec "config/adresses_action.txt absent ou vide : le relevé ouvrirait des paniers"
+# … ni les adresses que l'exploration a vues rediriger vers l'une d'elles : lychee suit les redirections
+redirections="$("$PYTHON" -m liens_resume redirections "$SORTIE")" || echec "adresses menant au panier non écartées : lychee les ouvrirait"
+while IFS= read -r motif; do [ -z "$motif" ] || EXCLUSIONS+=(--exclude "$motif"); done <<< "$redirections"
+# signature : en-têtes de la signature de robot enregistrée pour ce site, s'il y en a une (lib/signature.py) ; seconde
+# configuration de lychee, lue dans un tube pour ne paraître ni sur le disque ni sur la ligne de commande (ps).
+# À écrire tel quel, --config <(signature), devant chaque appel : dans un tableau, bash fermerait le tube trop tôt.
+signature() { "$PYTHON" -m signature lychee "$SITE_URL"; }
+export KIT_ACCES_SIGNE=1   # attendre_acces : le site répond-il à une requête signée, comme celles de lychee ?
 # verifier SIMULTANEES INTERVALLE : relevé des liens, au débit donné par hôte ; les cookies de défi des
 # protections anti-robots sont conservés (lychee refuse une option répétée : le débit n'est donné qu'ici)
 verifier() {
-  "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --files-from "$pages" \
-    --host-concurrency "$1" --host-request-interval "$2" \
+  "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --config <(signature) --user-agent "$KIT_UA" --files-from "$pages" \
+    "${EXCLUSIONS[@]}" --host-concurrency "$1" --host-request-interval "$2" \
     --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v < /dev/null 2>> "$SORTIE/journal.txt"
 }
 # page_par_page LISTE : vérifie chaque page de LISTE séparément (par-page/N.json, numéros à la suite des
@@ -59,8 +74,8 @@ page_par_page() {
   while read -r page; do
     n=$((n + 1))
     echo "=== page $n : $page" >> "$SORTIE/journal.txt"
-    (cd "$SORTIE" && "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --cache \
-      --cache-exclude-status "429, 503" \
+    (cd "$SORTIE" && "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --config <(signature) --user-agent "$KIT_UA" --cache \
+      --cache-exclude-status "429, 503" "${EXCLUSIONS[@]}" \
       --cookie-jar "$SORTIE/cookies.json" --host-concurrency 1 --host-request-interval "$LENT" \
       --format json --output "$SORTIE/par-page/$n.json" -v "$page" < /dev/null 2>> "$SORTIE/journal.txt")
     if [ -s "$SORTIE/par-page/$n.json" ]; then

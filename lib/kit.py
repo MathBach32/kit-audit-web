@@ -13,7 +13,9 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
   python3 -m kit version-navigateur CHEMIN → « Google Chrome 155.0… », « Chromium 157.0… » (« … snap » pour le snap)
   python3 -m kit node              → chemin de Node (celui du PATH s'il est assez récent, sinon une version de nvm)
   python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces() ;
-                                     2e ligne « attendre N » si le serveur demande N secondes (Retry-After)
+                                     2e ligne « attendre N » si le serveur demande N secondes (Retry-After).
+                                     Sans signature de robot (lib/signature.py), comme le navigateur qui mesure
+                                     ensuite la page ; KIT_ACCES_SIGNE=1 : avec, comme lychee (bin/liens)
   python3 -m kit statut URL        → code HTTP final d'une requête GET (redirections suivies), 0 sans réponse
   python3 -m kit allure DOSSIER    → allure de l'audit (voir allure()) puis ses réglages, « CLÉ=valeur »
                                      (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
@@ -23,12 +25,14 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
                                      cet audit et les prochains audits du site
 """
 import csv
+import functools
 import glob
 import json
 import os
 import re
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import urllib.error
@@ -67,7 +71,11 @@ def normaliser_url(adresse):
 
 
 def domaine(url):
-    return urllib.parse.urlsplit(url).hostname or ""
+    """Nom d'hôte ; vide pour une adresse sans hôte ou impossible (« http://[url]/ », code court resté dans une page)."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
 
 
 def domaine_racine(url_ou_hote):
@@ -88,20 +96,42 @@ def slug(url):
     return s[:80] or "accueil"
 
 
+@functools.lru_cache(maxsize=None)
+def adresses_action():
+    """Expression des adresses qui agissent dès qu'on les ouvre (config/adresses_action.txt) : achat immédiat,
+    ajout au panier, déconnexion. Aucun outil du kit ne les demande."""
+    motifs = lire_liste(os.path.join(RACINE, "config", "adresses_action.txt"))
+    return re.compile("|".join(f"(?:{m})" for m in motifs) or r"(?!)")
+
+
 def est_page(url):
-    """Vrai si l'URL ressemble à une page HTML (ni ressource, ni fichier téléchargeable)."""
+    """Vrai si l'URL ressemble à une page HTML (ni ressource, ni fichier téléchargeable, ni adresse qui agit
+    dès qu'on l'ouvre, ni adresse impossible : voir domaine)."""
+    if not domaine(url):
+        return False
     p = urllib.parse.urlsplit(url)
-    return p.scheme in ("http", "https") and "/wp-content/" not in p.path and not EXTENSIONS_RESSOURCES.search(p.path)
+    return (p.scheme in ("http", "https") and "/wp-content/" not in p.path and not EXTENSIONS_RESSOURCES.search(p.path)
+            and not adresses_action().search(url))
 
 
-def recuperer(url, methode="GET", delai=30, entetes=None):
-    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse."""
+def echapper(url):
+    """Accents et espaces échappés, comme par un navigateur ; l'hôte et ce qui est déjà échappé restent tels quels."""
+    hote = re.match(r"(\w+://[^/?#]*)?", url).group()
+    return hote + urllib.parse.quote(url[len(hote):], safe=string.punctuation)
+
+
+def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=None):
+    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse, ou si l'adresse n'est pas valable. signer :
+    joindre la signature de robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py). lecture : fonction qui lit
+    la réponse ouverte à la place du corps entier, et dont le résultat le remplace (delai borne chaque attente du réseau, pas
+    l'ensemble)."""
+    from signature import ouvreur   # import tardif : signature se sert lui-même de ce module
     h = {"User-Agent": UA, "Accept-Language": "fr,en;q=0.8"}
     h.update(entetes or {})
-    req = urllib.request.Request(url, method=methode, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=delai) as r:
-            corps = r.read() if methode == "GET" else b""
+        req = urllib.request.Request(echapper(url), method=methode, headers=h)
+        with (ouvreur() if signer else urllib.request.build_opener()).open(req, timeout=delai) as r:
+            corps = lecture(r) if lecture else r.read() if methode == "GET" else b""
             return r.status, r.geturl(), corps, dict(r.headers)
     except urllib.error.HTTPError as e:
         return e.code, url, b"", dict(e.headers or {})
@@ -126,12 +156,12 @@ def attente_demandee(entetes, maxi=900):
         return 0
 
 
-def acces(url, delai=20):
+def acces(url, delai=20, signer=False):
     """("", 0) si le site répond normalement (y compris par une redirection ou une erreur 404 ou 500),
     sinon (raison du refus, secondes demandées par Retry-After) : code 429 ou 503, ou aucune réponse
     (connexion ou négociation TLS refusée, comme quand un pare-feu bloque l'adresse du poste). Une
-    seule requête GET, sans relance."""
-    statut, _, corps, entetes = recuperer(url, delai=delai)
+    seule requête GET, sans relance ; sans signature de robot sauf demande contraire (signer)."""
+    statut, _, corps, entetes = recuperer(url, delai=delai, signer=signer)
     if statut in CODES_REFUS:
         return f"code {statut} : {CODES_REFUS[statut]}", attente_demandee(entetes)
     if not statut:
@@ -262,9 +292,9 @@ def largeur_px(texte, taille):
 
 
 def lire_liste(chemin):
-    """Lignes non vides et non commentées d'un fichier texte."""
-    with open(chemin, encoding="utf-8") as f:
-        return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+    """Lignes non vides et non commentées d'un fichier texte (celui de Windows compris : marque de début, retours chariot)."""
+    with open(chemin, encoding="utf-8-sig") as f:
+        return [l for l in map(str.strip, f) if l and not l.startswith("#")]
 
 
 def version_navigateur(chemin):
@@ -407,7 +437,7 @@ def _principal(argv):
         print(chemin or message(), file=sys.stdout if chemin else sys.stderr)
         return 0 if chemin else 1
     if len(argv) == 3 and argv[1] == "acces":
-        raison, attente = acces(argv[2])
+        raison, attente = acces(argv[2], signer=os.environ.get("KIT_ACCES_SIGNE") == "1")
         print(raison or "ok")
         if attente:
             print(f"attendre {attente}")
@@ -431,9 +461,9 @@ def _principal(argv):
         print(retenir(argv[2], argv[3], argv[4]))
         return 0
     if len(argv) == 3 and argv[1] == "pages":
-        for u in lire_liste(argv[2]):
-            if est_page(u):
-                print(u)
+        from liens_resume import sans_action   # import tardif : liens_resume se sert lui-même de ce module
+        for u in sans_action(filter(est_page, lire_liste(argv[2])), os.path.dirname(argv[2])):
+            print(u)
         return 0
     commandes = {"url": normaliser_url, "domaine": domaine, "slug": slug, "version-navigateur": version_navigateur}
     if len(argv) != 3 or argv[1] not in commandes:

@@ -39,6 +39,7 @@ import os
 import re
 import sys
 import urllib.parse
+import urllib.request
 import zlib
 from collections import Counter, defaultdict, deque
 from itertools import zip_longest
@@ -50,8 +51,9 @@ import pandas as pd
 from protego import Protego
 from w3lib.url import canonicalize_url
 
+import signature
 from entetes_resume import SECURITE
-from kit import UA, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
+from kit import UA, adresses_action, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
 
 RACINE = Path(__file__).resolve().parents[1]
 RENONCE = ".renonce"             # marque posée par lib/scrapy_attente.py quand l'exploration s'arrête
@@ -68,6 +70,7 @@ MOTS_H2 = 300                    # au-delà, un texte sans intertitre est signal
 PROFONDEUR_MAX = 3
 LENTEUR_S = 1.5
 ADRESSE_MAX = 115
+PAGINATION = {"page", "paged"}   # paramètres du numéro de page d'une liste (Shopify, WordPress)
 PROCHE = 0.9                     # similarité (Jaccard sur des groupes de 5 mots) des contenus presque identiques
 SOFT_404 = re.compile(r"\berreur\s*404\b|^\W*404\b|\bpage\s+(est\s+)?(introuvable|non\s+trouv|inexistante)"
                       r"|cette page n[’']existe (plus|pas)|\b(page\s+)?not\s+found\b", re.I)
@@ -80,7 +83,11 @@ XPATH = {
     "titres_avant_h2": "count((//h2)[1]/preceding::*[self::h3 or self::h4 or self::h5 or self::h6])",
     "liens_sans_texte": "count(//a[@href][not(normalize-space(string(.)))][not(.//img[normalize-space(@alt)])]"
                         "[not(normalize-space(@aria-label))][not(normalize-space(@title))])",
-    "images_sans_alt": "count(//img[not(@alt)])",
+    # H1 fait d'une image (logo) : le nom qu'en lisent les moteurs et les lecteurs d'écran, texte de remplacement compris
+    "nom_h1": "normalize-space((//h1[not(normalize-space(string(.)))]/descendant-or-self::*/@*"
+              "[name()='aria-label' or (name()='alt' and parent::img)][normalize-space(.)])[1])",
+    # image de repli d'une vidéo (dans la balise video) : aucun navigateur actuel ne l'affiche
+    "images_sans_alt": "count(//img[not(@alt)][not(ancestor::video)])",
     # adresses commençant par // ; les indications de connexion (dns-prefetch, preconnect) n'en chargent rien
     "sans_protocole": "count(//*[starts-with(normalize-space(@href),'//') or starts-with(normalize-space(@src),'//')]"
                       "[not(self::link[contains(concat(' ',translate(normalize-space(@rel),'DNSPRFTCO','dnsprftco'),' '),' dns-prefetch ')"
@@ -164,8 +171,41 @@ def hotes_du_site(url):
 
 
 def exclusions():
-    """Expression des adresses à ne pas traiter comme des pages (config/exclusions_pages.txt)."""
-    return "|".join(lire_liste(RACINE / "config/exclusions_pages.txt"))
+    """Expression des adresses à ne pas traiter comme des pages (config/exclusions_pages.txt), et de celles qui
+    agissent dès qu'on les ouvre : ajout au panier, déconnexion (config/adresses_action.txt)."""
+    return "|".join([*lire_liste(RACINE / "config/exclusions_pages.txt"), adresses_action().pattern])
+
+
+def suite_de_liste(u, statuts):
+    """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
+    première, ce que Google admet pour une pagination. La première page doit être connue, même refusée au robot (statuts :
+    code reçu par chaque adresse de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme
+    index.php?page=2 ou /page/2024/. ?page=1, elle, double la première page, sauf si ?page=0 est servie, ou refusée au
+    robot : Drupal numérote à partir de 0. ?p= est l'identifiant d'un article WordPress."""
+    p = urllib.parse.urlsplit(u)
+    parametres = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    autres = [(n, v) for n, v in parametres if n.lower() not in PAGINATION]
+    dossier = re.fullmatch(r"(.*/)page/([0-9]{1,3})/?", p.path)
+    numeros = [v for n, v in parametres if n.lower() in PAGINATION] + ([dossier[2]] if dossier else [])
+    numero = max((int(v) for v in numeros if re.fullmatch("[0-9]{1,6}", v)), default=0)
+    if not numero or not dossier and not autres and re.search(r"\.(php|aspx?|jsp|cgi|pl)$", p.path, re.I):
+        return False
+    chemin = (dossier[1] if dossier else p.path).rstrip("/")
+
+    def codes(*page):   # reçus par cette page de la liste, avec et sans barre finale
+        return {statuts.get(normaliser(p._replace(path=c, query=urllib.parse.urlencode([*autres, *page])).geturl())) for c in (chemin, chemin + "/")} - {None}
+
+    return bool(codes(("page", "0")) & {200, *REFUS}) or numero > 1 and bool(codes() or codes(("page", "1")) or codes(("paged", "1")))
+
+
+def recherche_interne(u):
+    """Page de la recherche du site (/search, /recherche?q=, ?s= de WordPress à la racine ou sous une langue) : son contenu
+    dépend du visiteur, son titre ne vise aucun résultat de moteur. Ailleurs, ?q= peut désigner une page (Drupal)."""
+    p = urllib.parse.urlsplit(u)
+    noms = {n.lower() for n, _ in urllib.parse.parse_qsl(p.query, keep_blank_values=True)}
+    return bool(re.search(r"/search(/[^/]+)?/?$", p.path, re.I)
+                or "s" in noms and re.fullmatch(r"/?([a-z]{2}(-[a-z]{2})?/?)?", p.path, re.I)
+                or noms & {"q", "s"} and re.search(r"/(search|recherche)[^/]*/?$", p.path, re.I))
 
 
 def cible_refresh(contenu, page):
@@ -186,7 +226,8 @@ def reglage(nom, defaut):
         return defaut
 
 
-def crawler(urls, sortie, dossier, max_pages, suivre):
+def crawler(urls, sortie, dossier, max_pages, suivre, signees=0):
+    """Une passe de Scrapy, dans son propre processus. signees : pages déjà obtenues avec la signature par les précédentes."""
     sortie.unlink(missing_ok=True)
     # advertools passe les adresses à Scrapy jointes par des virgules puis les redécoupe : encoder les virgules
     adv.crawl([u.replace(",", "%2C") for u in urls], str(sortie), follow_links=suivre, allowed_domains=domaines_autorises(urls[0]),
@@ -199,12 +240,14 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
                   "DOWNLOAD_DELAY": reglage("SEO_DELAI", 0.25), "RETRY_TIMES": 3,
                   # Retry-After respecté (lib/scrapy_attente.py) ; le 429 n'est plus réessayé en rafale par
                   # Scrapy (liste en texte : advertools passerait une liste en JSON, que Scrapy découperait mal)
-                  "DOWNLOADER_MIDDLEWARES": {"scrapy_attente.AttenteRetryAfter": 560},
+                  # signature de robot posée juste avant l'envoi (lib/signature.py), s'il y en a une pour ce site
+                  "DOWNLOADER_MIDDLEWARES": {"scrapy_attente.AttenteRetryAfter": 560, "signature.SignatureRobot": 990},
                   # pas plus de requêtes en cours que n'en accepte le site : sinon Scrapy en met d'avance dans la
                   # file du téléchargeur (16 par défaut), qui partiraient pendant une attente demandée par le serveur
                   "CONCURRENT_REQUESTS": int(reglage("SEO_SIMULTANEES", 4)),
                   "RETRY_HTTP_CODES": "500,502,503,504,522,524,408",
                   "KIT_MARQUE_RENONCE": str(dossier / RENONCE),   # exploration arrêtée par les refus
+                  "KIT_SIGNEES": signees,
                   **{f"KIT_{nom}": os.environ[f"KIT_SEO_{nom}"] for nom in ("REFUS_MAX", "ATTENTE_MAX", "ATTENTE_TOTALE", "ATTENTE_DEFAUT")
                      if os.environ.get(f"KIT_SEO_{nom}")},
                   "REDIRECT_ENABLED": False, "METAREFRESH_ENABLED": False,
@@ -362,6 +405,42 @@ def fusionner(nouvelles, anciennes):
     return tout.drop(columns="_ancienne"), tout[tout["_ancienne"]].drop(columns="_ancienne")
 
 
+def signees_obtenues(t):
+    """(lignes dont la requête est partie signée, nombre de pages obtenues ainsi)."""
+    signees = colonne(t, "kit_signee").map(lambda v: v is True or v == 1).astype(bool)   # vrai, 1.0 ou vide, selon les passes
+    return signees, int((signees & ~t["status"].map(refusee)).sum())
+
+
+def limiteur_de_robots(nouvelles, toutes, depart, arret=False):
+    """Ce que les refus (429) disent de la signature de robot, pour resume.json. Un limiteur qui en demande une (Web Bot Auth,
+    en-tête Accept-Signature ; Cloudflare, Shopify) ne cède ni à l'attente ni à une allure plus lente : cause propre dans
+    le diagnostic (lib/diagnostic.py), selon que l'audit n'en avait pas (lib/signature.py), que le site ne l'a pas
+    reconnue, ou qu'elle n'est pas partie (expirée, autre nom d'hôte). nouvelles : lignes de cette exploration ; toutes :
+    les mêmes, complétées par la précédente ; arret : l'exploration s'est arrêtée sur de tels refus d'affilée, malgré la
+    signature (.renonce) ; le relevé n'en garde que quelques lignes, si bien que leur nombre ne dit plus rien."""
+    def demandent(t):   # lignes refusées par un limiteur qui demande une signature
+        entete = colonne(t, "resp_headers_Accept-Signature").astype(str)
+        return (t["status"].map(entier) == 429) & entete.str.contains("web-bot-auth", case=False)
+
+    resume, refus = {}, demandent(nouvelles)
+    signees, obtenues = signees_obtenues(nouvelles)
+    refusees = int((signees & refus).sum())
+    if signees.any():
+        resume["signature_robots_envoyee"] = True
+    if arret or refusees and signature.non_reconnue(obtenues, refusees):
+        resume.update(signature_robots_demandee=True, signature_robots_refusee=True)
+        print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
+              "mal recopiée, révoquée ou créée pour un autre domaine")
+    elif (refus & ~signees).any() if signees.any() else demandent(toutes).any():
+        resume["signature_robots_demandee"] = True
+        print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
+        etat = signature.etat(depart)
+        if etat.startswith("attention"):   # expirée, parfois pendant l'audit, ou enregistrée pour un autre nom d'hôte
+            resume["signature_robots_etat"] = etat
+            print(etat)
+    return resume
+
+
 def robots_autorise(d):
     """Fonction url → autorisée par robots.txt (relevé robots.csv, règles telles que Scrapy les applique)."""
     try:
@@ -393,6 +472,8 @@ def principal(url, dossier, max_pages=2000):
     (d / RENONCE).unlink(missing_ok=True)
     catalogue = lire_catalogue()
     resume = {"site": url}
+    # advertools lit robots.txt et les sitemaps par urllib.request.urlopen : signés eux aussi
+    urllib.request.install_opener(signature.ouvreur())
 
     def terminer(erreur):
         resume["erreur"] = erreur
@@ -432,7 +513,7 @@ def principal(url, dossier, max_pages=2000):
         if not urls:
             return False
         vus.update(urls)  # jamais redemandées, même si la réponse porte une autre adresse
-        c = crawler(urls, d / f"{nom}.jsonl", d, budget, suivre)
+        c = crawler(urls, d / f"{nom}.jsonl", d, budget, suivre, sum(signees_obtenues(x)[1] for x in cadres))
         if c.empty:
             return False
         c["source"], c["url_n"] = source, c["url"].map(normaliser)
@@ -522,12 +603,8 @@ def principal(url, dossier, max_pages=2000):
         code = entier(statut)
         return code in (0, 429) or (code == 503 and limite)
 
-    # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature ; Cloudflare, Shopify) :
-    # ralentir ou attendre ne suffit pas, cause propre dans le diagnostic (lib/diagnostic.py)
-    signature = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
-    if signature and df.loc[codes_df == 429, signature].astype(str).str.contains("web-bot-auth", case=False).any():
-        resume["signature_robots_demandee"] = True
-        print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
+    arret_signature = renonce and "signature" in (d / RENONCE).read_text(encoding="utf-8").splitlines()
+    resume.update(limiteur_de_robots(nouvelles, df, depart, arret_signature))
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
@@ -537,9 +614,12 @@ def principal(url, dossier, max_pages=2000):
             u, etapes = redirige[u], etapes + 1
         return u
     statuts = dict(zip(df["url_n"], df["status"].fillna(0).astype(int)))
+    ecritures = defaultdict(list)   # telles que les pages les écrivent (paramètres non triés), pour bin/liens
+    for lien in sorted({x.split("#")[0] for v in colonne(df, "links_url") for x in morceaux(v)}):
+        ecritures[normaliser(lien)].append(lien)
     redirections = [{"adresse": u, "code": statuts.get(u, ""), "vers": v, "destination_finale": finale_de(u),
-                     "code_final": statuts.get(finale_de(u), "")} for u, v in redirige.items()]
-    pd.DataFrame(redirections, columns=["adresse", "code", "vers", "destination_finale", "code_final"]).to_csv(
+                     "code_final": statuts.get(finale_de(u), ""), "ecritures": " ".join(ecritures.get(u, []))} for u, v in redirige.items()]
+    pd.DataFrame(redirections, columns=["adresse", "code", "vers", "destination_finale", "code_final", "ecritures"]).to_csv(
         d / "redirections.csv", index=False)
     type_contenu = colonne(df, "resp_headers_Content-Type").fillna("").astype(str)
     est_redirection = df["status"].fillna(0).astype(int).between(300, 399)
@@ -595,7 +675,7 @@ def principal(url, dossier, max_pages=2000):
         u, un = l["url"], l["url_n"]
         statut = entier(l.get("status"))
         titre, desc = premier(l.get("title")), premier(l.get("description")) or premier(l.get("meta_desc"))
-        h1 = [h.strip() for h in morceaux(l.get("h1")) if h.strip()]
+        h1 = [h.strip() for h in morceaux(l.get("h1")) if h.strip()] or [n for n in [premier(l.get("nom_h1"))] if n]
         h2 = [h.strip() for h in morceaux(l.get("h2")) if h.strip()]
         texte = "" if pd.isna(l.get("body_text")) else str(l.get("body_text"))
         mots = len(re.findall(r"\w+", texte))
@@ -744,16 +824,18 @@ def principal(url, dossier, max_pages=2000):
             ajouter(u, "adresse-soulignement", chemin)
         if chemin != chemin.lower():
             ajouter(u, "adresse-majuscules", chemin)
-        if urllib.parse.urlsplit(u).query:
-            ajouter(u, "adresse-parametres", urllib.parse.urlsplit(u).query)
+        requete = urllib.parse.urlsplit(u).query
+        if requete and not (suite_de_liste(u, statuts) and {n.lower() for n, _ in urllib.parse.parse_qsl(requete, keep_blank_values=True)} <= PAGINATION):
+            ajouter(u, "adresse-parametres", requete)
         if len(u) > ADRESSE_MAX:
             ajouter(u, "adresse-longue", f"{len(u)} caractères")
 
-    # Doublons entre pages indexables
+    # Doublons entre pages indexables ; titres, descriptions et H1 d'une pagination ou de la recherche du site exceptés
     indexables = [p for p in pages if p["indexable"]]
+    a_comparer = [p for p in indexables if not suite_de_liste(p["url"], statuts) and not recherche_interne(p["url"])]
     for champ, code in (("title", "title-double"), ("meta_description", "description-double"), ("h1", "h1-double")):
         groupes = defaultdict(list)
-        for p in indexables:
+        for p in a_comparer:
             if p[champ]:
                 groupes[p[champ].casefold()].append(p)
         for groupe in groupes.values():

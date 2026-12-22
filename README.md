@@ -31,7 +31,9 @@ trouve son Node. `./installer.sh` affiche le Node retenu. Avec un autre gestionn
 
 La clé PageSpeed Insights se range **hors du dépôt**, dans `~/.config/audit-kit/secrets.env`
 (droits 600) : `PSI_API_KEY=…`. Elle est lue sans exécuter le fichier, et transmise dans un en-tête
-HTTP : elle n'apparaît ni dans les URL, ni dans la liste des processus, ni dans les journaux.
+HTTP : elle n'apparaît ni dans les URL, ni dans la liste des processus, ni dans les journaux. Les
+signatures de robot reçues des propriétaires de sites (`bin/signature`, voir [Blocages, reprise et
+diagnostic](#blocages-reprise-et-diagnostic)) sont à côté, dans `signatures.json` (droits 600).
 
 ## Navigateur
 
@@ -126,6 +128,7 @@ bin/tout exemple.fr --sans psi,unlighthouse        # en sautant des étapes
 bin/tout exemple.fr --allure lente                 # site qui bloque les robots trop rapides
 bin/tout exemple.fr --reprendre                    # dernier audit du site : refaire seulement ce qui manque
 bin/liens exemple.fr --max 200                     # une seule commande
+bin/signature exemple.fr                           # boutique Shopify : coller la signature de robot reçue du propriétaire
 bin/synthese exemple.fr                            # refaire la synthèse du jour (l'ancienne reste si elle échoue)
 ```
 
@@ -137,14 +140,15 @@ d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max
 |---|---|---|
 | `entetes` | curl, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
 | `seo` | advertools 0.18 | exploration du site (liens, redirections, pages du sitemap qu'aucun lien n'atteint), une quarantaine de contrôles SEO et le balisage sémantique de chaque page |
-| `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images, vidéos YouTube |
-| `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots sont listés à part, « à vérifier dans un navigateur » |
+| `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images telles que les pages les demandent, vidéos YouTube |
+| `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots et les adresses d'envoi de formulaire sont listés à part, « à vérifier dans un navigateur » |
 | `accessibilite` | pa11y-ci 5.0.0 + axe | problèmes WCAG 2.1 AA par page et par règle |
 | `lighthouse` | Lighthouse 13.5.0 | mesures locales, mobile et ordinateur, sur 6 pages types |
 | `psi` | API PageSpeed Insights | mêmes mesures chez Google, plus les données de vrais visiteurs (CrUX) si elles existent |
 | `unlighthouse` | Unlighthouse 0.19.1 | Lighthouse sur toutes les pages, rapport consultable |
 | `captures` | navigateur sans interface | captures ordinateur (1366 px) et mobile (390 px) des pages types |
 | `synthese` | Python + navigateur | `synthese/synthese.html` et `synthese.pdf`, dont le balisage page par page et l'ergonomie sur téléphone |
+| `signature` | Python | rien dans l'audit : garde sur le poste la signature de robot d'un site, que `seo`, `inventaire` et `liens` joignent à leurs requêtes |
 
 Les pages types sont l'accueil, les quatre pages les moins profondes du sitemap et une page
 profonde (un article, en général). Les commandes qui parcourent tout le site réutilisent la liste
@@ -184,6 +188,22 @@ refusées en 429. Dans tous les cas, une page refusée est sautée, jamais mesur
 reste « à reprendre ». À l'allure lente, un audit complet dure nettement plus longtemps : compter
 plusieurs heures pour un site d'une centaine de pages.
 
+**Signature de robot.** Certaines plateformes limitent les robots inconnus à n'importe quelle
+allure : Shopify leur répond 429 en demandant une signature (*Web Bot Auth*, en-tête
+`Accept-Signature`). Le propriétaire de la boutique peut en créer une pour l'audit (Boutique en
+ligne > Préférences > *Crawler access*) : trois valeurs, `Signature-Input`, `Signature` et
+`Signature-Agent`, valables de 15 à 90 jours pour un seul nom d'hôte (`exemple.fr` et
+`www.exemple.fr` en demandent deux). Lancer `bin/signature exemple.fr` et coller le message reçu, en
+entier : la commande y trouve les trois valeurs et refuse une signature incomplète ou expirée ; pour
+Shopify, elle en contrôle aussi l'authenticité avec la clé publique de la plateforme, sans rien
+demander au site, et dit si elle n'a pas pu le faire. L'exploration, l'inventaire et la vérification des
+liens la joignent ensuite à leurs requêtes vers cet hôte, et le journal de l'audit le dit, ou dit
+pourquoi elle ne part pas (expirée, créée pour un autre nom). Si le site en redemande une malgré celle
+envoyée, il ne la reconnaît sans doute pas : l'exploration renonce après deux attentes et le diagnostic
+le signale. De rares refus parmi beaucoup de pages obtenues ne suffisent pas à le conclure. Les valeurs
+ne paraissent ni à l'écran, ni dans les résultats, ni dans les journaux, ni dans la liste des processus.
+`bin/signature --liste` donne les dates de fin, `--supprimer` oublie une signature.
+
 **Bilan et reprise.** En fin d'audit, `lib/bilan.py` juge chaque outil sur ses résultats et non sur
 son seul code de retour : *réussi*, *incomplet* (des pages ou des mesures manquent, listées) ou
 *en échec* (`bilan.json`, et `etat` de chaque outil dans `manifeste.json`). Pour les liens, une page
@@ -216,7 +236,9 @@ remise au client, qui signale seulement les relevés incomplets.
 `tests/reprise.sh` le vérifie avec le site témoin, qui répond 429 ou 503 sur commande : blocage qui
 se lève (reprise automatique), page bloquée (sautée, diagnostic, allure retenue), page seule en
 maintenance (sans ralentir), site entièrement bloqué, puis reprise qui ne refait que ce qui manque
-(avec le `--max` d'origine), et débit de l'allure prudente.
+(avec le `--max` d'origine), et débit de l'allure prudente. `tests/signature.sh` fait de même pour la
+signature de robot : valable, refusée, expirée, créée pour un autre nom d'hôte, sans que ses valeurs
+paraissent nulle part.
 
 ## Exploration et contrôles SEO
 
@@ -224,6 +246,15 @@ maintenance (sans ralentir), site entièrement bloqué, puis reprise qui ne refa
 modéré, environ 2 000 adresses par défaut, réglable avec `--max`). Les redirections sont
 enregistrées (`seo/redirections.csv`) puis leurs destinations explorées ; les pages du sitemap
 qu'aucun lien n'atteint sont téléchargées à leur tour : ce sont les pages orphelines.
+
+Les adresses dont la seule ouverture déclenche une action (ajout au panier, achat immédiat,
+déconnexion) sont listées dans [`config/adresses_action.txt`](config/adresses_action.txt) : ni
+l'exploration, ni la vérification des liens, ni Unlighthouse quand il explore lui-même le site ne les
+ouvrent. Sur une boutique Shopify, chacune remplirait un panier ou ouvrirait une page de paiement. La
+vérification des liens et les listes de pages écartent aussi les adresses que l'exploration a vues
+rediriger vers l'une d'elles, sous toutes les écritures qu'en ont les pages. S'il y en a trop pour
+lychee, `bin/liens` s'arrête avant d'ouvrir quoi que ce soit et demande d'ajouter à cette liste une
+expression qui les désigne toutes.
 
 Chaque constat porte un code du catalogue [`config/problemes.csv`](config/problemes.csv) : libellé,
 catégorie, gravité (haute, moyenne, basse), explication et correction en langage courant. La
@@ -234,6 +265,12 @@ en double, longueur en caractères et en pixels), les titres H1 et H2, le texte,
 identiques ou presque, les images sans `alt`, les liens (sans texte, nofollow, vers des
 redirections, sans protocole), la profondeur, la lenteur du serveur, les en-têtes de sécurité de
 chaque page et la lisibilité des adresses.
+
+Ne sont pas des défauts, et ne sont donc pas signalés : un H1 fait d'un logo dont le texte de
+remplacement donne le nom, l'image de repli d'une vidéo sans `alt`, les pages 2 et suivantes d'une
+liste dont la première page est connue (`?page=2`, `/page/2/`) et les pages de recherche du site qui
+reprennent le titre, la description ou le H1 d'une autre page. Une première page redonnée sous une
+seconde adresse (`?page=1`) l'est toujours.
 
 Le **balisage sémantique** de chaque page en 200 est relevé dans `seo/semantique.csv` : title,
 description, H1, langue, viewport, canonique, Open Graph (`og:title`, `og:description`,
@@ -285,13 +322,35 @@ sous-dossier.
   nouveaux cas rencontrés.
 - `config/exclusions_pages.txt` : adresses qui ne sont pas des pages (administration, flux,
   partage) ; utilisé par `seo`.
+- `config/adresses_action.txt` : adresses qui agissent dès qu'on les ouvre (panier, achat immédiat,
+  déconnexion), que ni `seo`, ni `liens`, ni `unlighthouse` ne demandent. Y ajouter celles d'un autre
+  logiciel de boutique.
 - `config/problemes.csv` : catalogue des constats SEO (libellés, gravités, explications).
-- `config/pa11y.json` : norme, moteur axe, une page à la fois (plus stable que deux).
+- `config/pa11y.json` : norme, moteur, une page à la fois (plus stable que deux). Le moteur `kit`
+  ([`lib/pa11y-runner-kit.js`](lib/pa11y-runner-kit.js)) est axe, moins les faux défauts des textes
+  qui n'apparaissent qu'au défilement (contraste mesuré sur un texte encore transparent) et du
+  contenu de repli des vidéos.
 - `config/unlighthouse.config.mjs` : mobile avec bridage, aucun échantillonnage des pages.
 
 ## Limites connues
 
-- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes.
+- Les tests automatiques d'accessibilité ne trouvent qu'une partie des problèmes. pa11y mesure les pages
+  comme pour un visiteur qui refuse les animations (réglage *prefers-reduced-motion*) : un défaut propre
+  à une animation lui échappe. Un texte encore presque transparent après une seconde, sans doute parce
+  qu'un script ne l'affiche qu'au défilement, est « à vérifier » : son contraste une fois affiché n'est
+  pas mesuré. À l'intérieur d'un composant web (*shadow DOM*), que pa11y ne désigne que par sa balise,
+  un tel texte reste compté en défaut. Lighthouse et Unlighthouse ont leur propre moteur axe, sans cette
+  précaution : leur note d'accessibilité peut rester trop basse sur un thème aux textes animés.
+- Poids des images : celui de l'adresse `src` (sinon celle du chargement différé, sinon la plus grande
+  de `srcset`), à la plus grande taille demandée par les pages, dans le format envoyé à un navigateur.
+  Avec `srcset`, un écran peut en charger une autre, plus petite ou plus grande. Les images que seul
+  le sitemap déclare sont pesées à part, dans leur fichier d'origine. Les pixels de mesure d'audience
+  ne sont ni demandés ni comptés ; un flux sans fin (webcam) compte pour une image sans poids.
+- Liens cassés : le code d'erreur d'une adresse d'envoi de formulaire (POST), que `lychee` ouvre comme
+  un simple lien, ne dit rien du formulaire, et un site tiers qui refuse un robot (401, 403, 406) peut
+  s'ouvrir dans un navigateur : les deux sont « à vérifier ». Restent des liens cassés un refus du site
+  audité à ses propres pages, un formulaire dont le serveur ne répond pas du tout, et le 403 d'un
+  hébergement de fichiers (Amazon S3, CloudFront…), qui vaut pour tout le monde.
 - Blocages par les hébergeurs : voir [Blocages, reprise et diagnostic](#blocages-reprise-et-diagnostic).
   Les refus sont consignés dans `refus.tsv` (date, outil, raison, levé ou persistant, adresse), et
   la synthèse signale en tête les relevés incomplets. `bin/liens` garde les cookies des protections
@@ -312,6 +371,14 @@ sous-dossier.
   erreur (404 d'une page supprimée, 500) interrompt lychee, qui passe alors page par page ; cette
   page, sans liens à vérifier, est notée dans `liens/journal.txt` et ne rend pas le relevé incomplet.
   Une page qui répond normalement mais dont le relevé a échoué reste, elle, à reprendre.
+- Signature de robot : les outils fondés sur Chrome (accessibilité, Lighthouse, Unlighthouse,
+  captures), `curl` (`bin/entetes`) et PageSpeed Insights ne l'envoient pas ; un site qui la
+  demanderait aussi à un vrai navigateur leur resterait fermé. lychee garde les en-têtes d'un hôte en
+  suivant une redirection : si une adresse du site renvoie vers un autre site, celui-ci reçoit la
+  signature, qui lui permettrait de passer le même limiteur jusqu'à sa date de fin. Il les joint aussi à
+  tous les ports de cet hôte ; un lien en `http://` vers un hôte signé est vérifié en `https://`, pour que
+  la signature ne parte pas en clair. L'exploration et l'inventaire, eux, ne l'envoient qu'à l'hôte
+  exact, en https, redirections comprises.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

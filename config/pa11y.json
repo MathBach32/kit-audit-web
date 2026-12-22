@@ -1,14 +1,14 @@
 {
   "defaults": {
     "standard": "WCAG2AA",
-    "runners": ["axe"],
+    "runners": ["kit"],
     "timeout": 90000,
     "wait": 1000,
     "concurrency": 1,
     "includeWarnings": false,
     "includeNotices": false,
     "chromeLaunchConfig": {
-      "args": ["--no-sandbox", "--disable-dev-shm-usage"]
+      "args": ["--no-sandbox", "--disable-dev-shm-usage", "--force-prefers-reduced-motion"]
     },
     "ignore": []
   }

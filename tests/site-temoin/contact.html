@@ -2,10 +2,30 @@
 <!-- SPDX-FileCopyrightText: 2026 SIM32 (EURL SERVICES INFORMATIQUES MIELAN 32) <https://sim32.fr> -->
 <!-- SPDX-License-Identifier: EUPL-1.2 -->
 <html lang="fr">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Contact</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Contact</title>
+<style>
+@keyframes apparition { from { opacity: .01 } }
+@media (prefers-reduced-motion: no-preference) { .theme { opacity: .01 } }
+.animation { animation: apparition 60s }
+.defilement { opacity: .01 }
+@keyframes disparition { to { opacity: 0 } }
+.message, .page, .cadre p { color: #aaa; background: #fff }
+.message { animation: disparition 1s 60s forwards }
+.page { animation: disparition linear both; animation-timeline: scroll() }
+@keyframes passage { 0%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } }
+.cadre { height: 90px; overflow: auto }
+.cadre p { margin: 30px 0 300px; animation: passage linear both; animation-timeline: view() }
+</style></head>
 <body>
 <header><nav><a href="/">Accueil</a> <a href="/contact.html">Contact</a> <a href="/actualites.html">Actualités</a> <a href="/a-propos/">À propos</a></nav></header>
-<main><h1>Contact</h1>
+<main><h1><a href="/contact.html"><img src="/logo.svg" alt="Contact" width="120" height="40"></a></h1>
+<p class="theme">Texte affiché au défilement, sauf pour qui refuse les animations : il se voit alors tout de suite.</p>
+<p class="animation">Texte qui met une minute à apparaître.</p>
+<p class="defilement">Texte qu'un script n'affiche qu'au défilement.</p>
+<p class="message">Message gris clair, lisible une minute avant de s'effacer.</p>
+<p class="page">Gris clair aussi, s'efface à mesure que la page défile ; ici, elle tient dans l'écran.</p>
+<div class="cadre"><p>Gris clair encore, affiché tant qu'il passe au milieu de ce cadre.</p><a href="/contact.html">Retour au formulaire</a></div>
+<video controls width="120" height="40"><img src="/logo.svg" width="120" height="40"></video>
 <form action="/envoyer" method="post"><input type="text" name="nom"> <input type="email" name="courriel" placeholder="Courriel">
 <button type="submit">Envoyer</button></form>
 <p><a href="/">Retour à l'accueil</a></p></main><footer><a href="/confidentialite.html">Confidentialité</a> <a href="/cgu.html">Conditions d'utilisation</a></footer>

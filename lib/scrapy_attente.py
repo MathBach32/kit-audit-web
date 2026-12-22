@@ -20,6 +20,13 @@ requêtes encore en file sont abandonnées sans partir, et les passes suivantes 
 même dossier) n'envoient rien, grâce à la marque KIT_MARQUE_RENONCE. Continuer au rythme normal ne
 ferait qu'accumuler les refus d'un serveur qui bloque. Les pages non obtenues restent « à reprendre ».
 
+Un 429 qui redemande une signature de robot (en-tête Accept-Signature … web-bot-auth) à une requête qui en portait
+une (lib/signature.py) dit que le site ne la reconnaît pas (« If your crawler is receiving rate-limiting errors, then
+your signature isn't valid », aide de Shopify) : insister ne servirait qu'à accumuler les refus. Une page est alors
+laissée de côté après REFUS_SIGNEE attentes, et l'exploration s'arrête dès qu'une autre est refusée ensuite. Un 503, un
+429 ordinaire, ou des refus moins nombreux qu'un pour vingt pages obtenues avec la signature (passes précédentes
+comprises : KIT_SIGNEES), ont une cause passagère : ils suivent les attentes habituelles.
+
 Un 503 sans Retry-After est une page en erreur : il suit le chemin ordinaire (RetryMiddleware). Le 429
 est retiré de RETRY_HTTP_CODES par seo_advertools : ce middleware s'en charge seul, sans renvoi en
 rafale une fois qu'il a renoncé ; un 503 avec Retry-After auquel il renonce n'est pas non plus renvoyé
@@ -32,13 +39,15 @@ import time
 from scrapy.exceptions import IgnoreRequest
 
 from kit import attente_demandee
+from signature import non_reconnue
 
 logger = logging.getLogger(__name__)
+REFUS_SIGNEE = 2   # attentes accordées à une page quand le site ne reconnaît pas la signature de robot
 
 
 class AttenteRetryAfter:
     def __init__(self, stats, refus_max=6, attente_max=600.0, attente_totale=10800.0, attente_defaut=60.0, crawler=None,
-                 marque=None):
+                 marque=None, signees=0):
         self.stats = stats
         self.crawler = crawler
         self.refus_max = max(int(refus_max), 1)
@@ -48,6 +57,7 @@ class AttenteRetryAfter:
         self.reprise_a = 0.0       # heure (monotone) avant laquelle aucune requête ne part
         self.successifs = 0        # refus d'affilée de requêtes parties après la dernière attente
         self.serie = set()         # pages refusées pendant cette série de refus
+        self.signees = signees     # réponses obtenues par des requêtes signées, ni 429 ni 503
         self.cumul = 0.0           # secondes d'attente demandées en tout
         self.marque = marque      # fichier posé au renoncement, lu par les passes suivantes
         self.renonce = bool(marque) and os.path.exists(marque)
@@ -57,7 +67,7 @@ class AttenteRetryAfter:
         s = crawler.settings
         return cls(crawler.stats, s.getint("KIT_REFUS_MAX", 6), s.getfloat("KIT_ATTENTE_MAX", 600),
                    s.getfloat("KIT_ATTENTE_TOTALE", 10800), s.getfloat("KIT_ATTENTE_DEFAUT", 60), crawler,
-                   s.get("KIT_MARQUE_RENONCE") or None)
+                   s.get("KIT_MARQUE_RENONCE") or None, s.getint("KIT_SIGNEES", 0))
 
     def retenir_files(self):
         """Requêtes déjà passées par process_request et en file dans le téléchargeur (une par slot avec un
@@ -104,7 +114,9 @@ class AttenteRetryAfter:
 
     def process_response(self, request, response, spider=None):
         envoi = request.meta.get("kit_envoi", 0)
+        signee = bool(request.meta.get("kit_signee"))
         if response.status not in (429, 503):
+            self.signees += signee
             # le serveur répond (même par une erreur) à une requête partie après la dernière attente : il
             # ne refuse plus (une réponse à une requête partie avant ne dit rien de l'attente)
             if envoi >= self.reprise_a:
@@ -124,19 +136,24 @@ class AttenteRetryAfter:
         if not en_route:
             self.successifs += 1
             self.serie.add(request.url)
-            if (self.successifs > self.refus_max and len(self.serie) > 1 and tentatives >= 1) or self.cumul >= self.attente_totale:
+            redemandee = b"web-bot-auth" in b",".join(response.headers.getlist(b"Accept-Signature")).lower()
+            # refus d'affilée, et non pages refusées : c'est la même page qui est redemandée après chaque attente
+            malgre_signature = signee and response.status == 429 and redemandee
+            mal_signee = malgre_signature and non_reconnue(self.signees, self.successifs)
+            refus_max = min(self.refus_max, REFUS_SIGNEE) if mal_signee else self.refus_max
+            d_affilee = self.successifs > refus_max and len(self.serie) > 1 and (tentatives >= 1 or mal_signee)
+            if d_affilee or self.cumul >= self.attente_totale:
                 self.renonce = True
                 logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
                                "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)
                 self.stats.set_value("kit/renonce", True)
-                if self.marque:
+                if self.marque:   # « signature » : arrêt dû à des refus d'affilée, le dernier malgré la signature envoyée
                     with open(self.marque, "w", encoding="utf-8") as f:
-                        f.write(f"{response.status} {request.url}\n")
+                        f.write(f"{response.status} {request.url}\n" + "signature\n" * (malgre_signature and d_affilee))
                 return self.abandon(request, response)
-            if tentatives >= self.refus_max:
+            if tentatives >= refus_max:
                 logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)
                 return self.abandon(request, response)
-        if not en_route:
             attente = min((demandee or self.attente_defaut) * 2 ** (self.successifs - 1), self.attente_max)
             attente = min(attente, max(self.attente_totale - self.cumul, 1))
             self.reprise_a = time.monotonic() + attente

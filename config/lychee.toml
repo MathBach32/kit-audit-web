@@ -24,6 +24,8 @@ accept = ["100..=103", "200..=299", "405"]
 # Faux positifs connus : ces services bloquent les robots (codes 400, 403, 429 ou 999) alors que
 # les liens fonctionnent dans un navigateur. Ils ne sont pas vérifiés automatiquement : la synthèse
 # les liste à part, « à vérifier dans un navigateur ». Ajouter ici les nouveaux cas rencontrés.
+# Les adresses qui agissent dès qu'on les ouvre (ajout au panier, déconnexion) n'y sont pas : bin/liens
+# les ajoute (--exclude) depuis config/adresses_action.txt.
 exclude = [
   '^https?://([a-z0-9-]+\.)*facebook\.com/',
   '^https?://([a-z0-9-]+\.)*fb\.(me|com)/',

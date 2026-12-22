@@ -6,7 +6,13 @@
 // Navigateur du poste : CHROME_PATH, défini par lib/commun.sh (Google Chrome ou Chromium), sinon la
 // détection de chrome-launcher, sans téléchargement. Mesures mobiles avec bridage réseau et processeur
 // (comme PageSpeed Insights), aucun échantillonnage des routes dynamiques : toutes les pages de la
-// liste sont mesurées.
+// liste sont mesurées. Sans liste, Unlighthouse explore lui-même le site : les adresses qui agissent dès
+// qu'on les ouvre (ajout au panier, déconnexion) en sont écartées, comme des autres outils.
+import { readFileSync } from 'node:fs'
+
+const actions = readFileSync(new URL('./adresses_action.txt', import.meta.url), 'utf8')
+  .split('\n').map(ligne => ligne.trim()).filter(ligne => ligne && !ligne.startsWith('#')).map(motif => new RegExp(motif))
+
 export default {
   chrome: { useSystem: true, useDownloadFallback: false },
   puppeteerOptions: {
@@ -21,6 +27,7 @@ export default {
     throttle: true,
     samples: 1,
     dynamicSampling: false,
+    exclude: actions,
     maxRoutes: Number(process.env.UNLIGHTHOUSE_MAX_ROUTES || 500),
   },
   ci: { buildStatic: true, reporter: 'jsonExpanded' },

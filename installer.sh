@@ -107,6 +107,10 @@ elif [ "$VERIFIER" = 0 ]; then
 else
   info "$SECRETS absent : bin/psi indisponible"
 fi
+SIGNATURES="${KIT_AUDIT_SIGNATURES:-$HOME/.config/audit-kit/signatures.json}"
+if [ -f "$SIGNATURES" ]; then   # signatures de robot (bin/signature)
+  [ "$(stat -c %a "$SIGNATURES")" = 600 ] && ok "$SIGNATURES (droits 600)" || manque "$SIGNATURES : droits $(stat -c %a "$SIGNATURES"), lancer chmod 600"
+fi
 
 echo "Menu des applications"
 LANCEUR="${XDG_DATA_HOME:-$HOME/.local/share}/applications/kit-audit-web.desktop"

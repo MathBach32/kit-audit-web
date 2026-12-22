@@ -127,6 +127,8 @@ if [ -n "$REPRENDRE" ]; then
 else
   dire "audit complet de $SITE_URL → $DOSSIER_AUDIT (allure $ALLURE)"
 fi
+signature="$("$PYTHON" -m signature etat "$SITE_URL")"   # signature de robot du site (bin/signature) : envoyée, expirée…
+[ -z "$signature" ] || dire "$signature"
 
 lancer() {
   local cmd="$1"; shift

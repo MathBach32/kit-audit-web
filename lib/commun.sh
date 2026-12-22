@@ -10,6 +10,7 @@
 #   KIT_AUDIT_RESULTATS  racine des résultats (défaut : <kit>/resultats)
 #   KIT_AUDIT_DOSSIER    dossier d'audit imposé (sinon <résultats>/<domaine>/<AAAA-MM-JJ>)
 #   KIT_AUDIT_SECRETS    fichier des secrets (défaut : ~/.config/audit-kit/secrets.env)
+#   KIT_AUDIT_SIGNATURES fichier des signatures de robot (défaut : ~/.config/audit-kit/signatures.json), voir bin/signature
 #   CHROME_PATH          navigateur imposé (défaut : Google Chrome ou Chromium détecté par lib/kit.py)
 #   KIT_NAVIGATEUR_LIBRE 1 : CHROME_PATH accepté sans contrôle de version (Brave, Microsoft Edge…)
 #   NVM_DIR              dossier de nvm où chercher Node s'il manque au PATH (défaut : ~/.nvm)
@@ -145,8 +146,21 @@ pause_page() {
   _PAGE_VUE=1
 }
 
-# pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides).
-pages_restantes() { grep -v '^\s*\(#\|$\)' "$1"; }
+# pages_restantes LISTE : lignes utiles de LISTE (sans commentaires ni lignes vides, ni ce qu'un fichier Windows y ajoute).
+# « $a\ » termine la dernière quand l'éditeur ne l'a pas fait : sans lui, « while read » la perdrait.
+pages_restantes() { sed -e $'1s/^\xef\xbb\xbf//' -e 's/^[[:space:]]*//; s/[[:space:]]*$//; /^#/d; /^$/d' -e '$a\' "$1"; }
+
+# garder_pages : retire de $SORTIE/pages.txt les adresses qui ne sont pas des pages HTML (agents.md de Shopify : la reprise
+# le redemanderait sans fin) ou qui agissent dès qu'on les ouvre (/cart/add…, ou adresse que l'exploration a vue y mener),
+# retenues par une version antérieure du kit ou données par --pages. S'il n'en reste aucune, l'accueil ; si le filtre
+# échoue, la liste est laissée telle quelle.
+garder_pages() {
+  local pages ecartees
+  pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" || return 0
+  ecartees="$(pages_restantes "$SORTIE/pages.txt" | grep -vxFf <(printf '%s\n' "$pages") | paste -sd ' ')"
+  printf '%s\n' "${pages:-$SITE_URL}" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
+  [ -z "$ecartees" ] || journal "écartée(s), car ce ne sont pas des pages HTML ou elles agissent dès qu'on les ouvre : $ecartees"
+}
 
 # urls_sitemap : chemin du fichier (mis en cache dans le dossier d'audit) des pages du sitemap.
 urls_sitemap() {
@@ -169,21 +183,21 @@ pages_a_auditer() {
     if [ -n "$f" ] && [ -s "$f" ]; then source="$f"; break; fi
   done
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
+    garder_pages
     : > "$SORTIE/pages-nouvelles.txt"
     if [ -s "$DOSSIER_AUDIT/.pages-apparues" ]; then
       local place=$(( ${OPTS[--max]:-100000} - $(wc -l < "$SORTIE/pages.txt") ))
-      [ "$place" -gt 0 ] && grep -v '^\s*\(#\|$\)' "$DOSSIER_AUDIT/.pages-apparues" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
+      [ "$place" -gt 0 ] && "$PYTHON" -m kit pages "$DOSSIER_AUDIT/.pages-apparues" | grep -vxFf "$SORTIE/pages.txt" | head -n "$place" > "$SORTIE/pages-nouvelles.txt"
       cat "$SORTIE/pages-nouvelles.txt" >> "$SORTIE/pages.txt"
       [ -s "$SORTIE/pages-nouvelles.txt" ] && journal "$(wc -l < "$SORTIE/pages-nouvelles.txt") page(s) trouvée(s) par l'exploration reprise, ajoutée(s)"
     fi
     echo "$SORTIE/pages.txt"
     return 0
   fi
-  if [ -n "$source" ]; then
-    grep -v '^\s*\(#\|$\)' "$source" | head -n "${OPTS[--max]:-100000}" > "$SORTIE/pages.txt"
-  else
-    echo "$SITE_URL" > "$SORTIE/pages.txt"
-  fi
+  if [ -n "$source" ]; then pages_restantes "$source"; else echo "$SITE_URL"; fi > "$SORTIE/pages.txt"
+  garder_pages
+  # --max après le tri : une adresse écartée ne prend pas la place d'une page
+  head -n "${OPTS[--max]:-100000}" "$SORTIE/pages.txt" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
   journal "$(wc -l < "$SORTIE/pages.txt") page(s) à auditer (source : ${source:-accueil seule})"
   echo "$SORTIE/pages.txt"
 }
@@ -192,21 +206,11 @@ pages_a_auditer() {
 # (en reprise, la liste de l'exécution précédente de l'outil).
 pages_types() {
   if [ -n "${REPRISE:-}" ] && [ -s "$SORTIE/pages.txt" ]; then
-    # adresse qui n'est pas une page (agents.md de Shopify, retenu par une version antérieure du kit) :
-    # écartée, sinon la reprise la redemanderait sans fin (Lighthouse : NOT_HTML)
-    # (liste laissée telle quelle si le filtre échoue ou n'y trouve aucune page)
-    local pages ecartees
-    if pages="$("$PYTHON" -m kit pages "$SORTIE/pages.txt")" && [ -n "$pages" ]; then
-      ecartees="$(grep -vxFf <(printf '%s\n' "$pages") <(pages_restantes "$SORTIE/pages.txt"))"
-      if [ -n "$ecartees" ]; then
-        printf '%s\n' "$pages" > "$SORTIE/pages.txt.tmp" && mv -f "$SORTIE/pages.txt.tmp" "$SORTIE/pages.txt"
-        journal "écartée(s) des pages à mesurer, car ce ne sont pas des pages HTML : $(paste -sd ' ' <<< "$ecartees")"
-      fi
-    fi
+    garder_pages
     echo "$SORTIE/pages.txt"; return 0
   fi
   if [ -n "${OPTS[--pages]:-}" ]; then
-    grep -v '^\s*\(#\|$\)' "${OPTS[--pages]}" > "$SORTIE/pages.txt"
+    pages_restantes "${OPTS[--pages]}" > "$SORTIE/pages.txt"
   else
     local liste; liste="$(urls_sitemap)"
     if [ -s "$liste" ]; then
@@ -215,6 +219,7 @@ pages_types() {
       echo "$SITE_URL" > "$SORTIE/pages.txt"
     fi
   fi
+  garder_pages
   echo "$SORTIE/pages.txt"
 }
 
@@ -232,6 +237,8 @@ slug() { "$PYTHON" -m kit slug "$1"; }
 # Si seule la page URL refuse alors que l'accueil répond, l'erreur est propre à la page (maintenance,
 # page trop lente, limitation par adresse) : une seule pause, sans ralentir l'audit sauf pour un 429
 # (le serveur demande de ralentir), puis la page est sautée (« page ») sans renoncer aux suivantes.
+# La requête d'essai ne porte pas la signature de robot (lib/signature.py), que le navigateur n'envoie pas non
+# plus, sauf si KIT_ACCES_SIGNE=1 (bin/liens : lychee, lui, la joint).
 attendre_acces() {
   local cible="${1:-$SITE_URL}" sortie raison attente pause pauses page_seule=""
   if [ -n "${_ACCES_PERDU:-}" ]; then "$PYTHON" -m kit acces "$cible" > /dev/null && return 0; return 1; fi
