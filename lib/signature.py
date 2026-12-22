@@ -63,7 +63,8 @@ CHAMPS = {
     "Signature": re.compile(rf"(?<![\w\-.*])({JETON}\s*=\s*:[A-Za-z0-9+/=\s]+:)"),
     "Signature-Agent": re.compile(rf"signature-agent\W{{0,12}}?((?:{JETON}\s*=\s*)?\"\s*https?://[^\"\s<>]+(?:\s*<[^>]*>)?\s*\")", re.I),
 }
-AGENT_SANS_GUILLEMETS = re.compile(r"signature-agent[\s:*`]{0,12}(https?://[^\"\s<>]+)", re.I)
+AGENT_SANS_GUILLEMETS = re.compile(r"signature-agent[\s:*`']{0,12}(https?://[^\"\s<>]*[\w/])", re.I)   # sans la ponctuation qui suit
+IMPRIMABLE = re.compile(r"[\x20-\x7e]{1,4096}")   # ce qu'un en-tête HTTP peut porter
 
 
 def nettoyer(texte):
@@ -151,7 +152,7 @@ def extraire(texte):
         raise Refus("ce texte contient plusieurs signatures différentes : ne donner que celle de ce site")
     valeurs = {n: next(iter(trouvees[n])) for n in NOMS}
     entree, signature = valeurs["Signature-Input"], valeurs["Signature"]
-    if any(not re.fullmatch(r"[\x20-\x7e]{1,4096}", v) for v in valeurs.values()):
+    if any(not IMPRIMABLE.fullmatch(v) for v in valeurs.values()):
         raise Refus("une des valeurs contient un caractère inattendu : la recopier depuis l'administration de la boutique")
     if entree.split("=", 1)[0].strip() != signature.split("=", 1)[0].strip():
         raise Refus("Signature-Input et Signature n'ont pas le même nom (« sig1 »…) : elles viennent de deux signatures différentes")
@@ -200,14 +201,18 @@ def autorite(url):
 
 
 def lire():
-    """Contenu du fichier des signatures, {} s'il n'existe pas ; ValueError ou OSError s'il est illisible."""
+    """Contenu du fichier des signatures, {} s'il n'existe pas ; ValueError ou OSError s'il est illisible. Une signature abîmée
+    (fichier retouché à la main) est écartée : urllib et lychee en citeraient la valeur dans leur message d'erreur."""
     try:
         d = json.loads(fichier().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     if not isinstance(d, dict):
         raise ValueError("format inattendu")
-    return {h: s for h, s in d.items() if isinstance(s, dict) and all(isinstance(s.get(n), str) for n in NOMS)}
+    saines = {h: s for h, s in d.items() if isinstance(s, dict) and all(isinstance(s.get(n), str) and IMPRIMABLE.fullmatch(s[n]) for n in NOMS)}
+    for h in d.keys() - saines.keys():
+        print(f"attention : signature de robot de {h} abîmée dans {fichier()}, ignorée : l'enregistrer de nouveau (bin/signature)", file=sys.stderr)
+    return saines
 
 
 @functools.lru_cache(maxsize=None)
@@ -241,6 +246,13 @@ def pour(url):
     revue à chaque requête : un audit peut durer plusieurs heures."""
     s = signatures().get(autorite(url))
     return {n: s[n] for n in NOMS} if s and expiration(s) > time.time() else {}
+
+
+def non_reconnue(obtenues, refusees):
+    """Vrai si le site ne reconnaît pas la signature : refusees pages en 429, qui en redemandent une malgré celle envoyée, face
+    aux pages obtenues avec elle. De rares refus parmi beaucoup de pages obtenues ont une autre raison (limite propre à
+    une adresse), et quelques pages sont servies à tout robot, signé ou non."""
+    return obtenues < 20 * refusees
 
 
 class SignatureRobot:
@@ -421,8 +433,9 @@ def enregistrer(adresse, source=None):
     if verifiee == "":
         print(f"attention : d'après la clé publique de la plateforme, cette signature n'est pas valable pour {hote} : mal recopiée, "
               "ou créée pour un autre domaine. Le limiteur de robots la refusera sans doute.")
-    elif verifiee:
-        print("authenticité vérifiée avec la clé publique de la plateforme, sans rien demander au site")
+    else:
+        print("authenticité vérifiée avec la clé publique de la plateforme, sans rien demander au site" if verifiee else
+              "authenticité non contrôlée : clé publique de la plateforme inconnue du kit, ou injoignable")
     if source and source != "-":
         print(f"penser à supprimer {source}, qui contient encore la signature")
     return 0

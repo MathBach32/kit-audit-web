@@ -176,21 +176,34 @@ def exclusions():
     return "|".join([*lire_liste(RACINE / "config/exclusions_pages.txt"), adresses_action().pattern])
 
 
-def suite_de_liste(u):
+def suite_de_liste(u, connues):
     """Page 2 ou suivante d'une liste (?page=2, ?paged=2, /page/2/) : elle reprend le titre, la description et le H1 de la
-    première, ce que Google admet pour une pagination. ?page=1, elle, double la première page ; ?p= est l'identifiant
-    d'un article WordPress."""
+    première, ce que Google admet pour une pagination. La première page doit être connue (connues : adresses normalisées
+    de l'exploration), sans quoi le numéro peut désigner une page à part entière, comme index.php?page=2 ou /page/2024/.
+    ?page=1, elle, double la première page ; ?p= est l'identifiant d'un article WordPress."""
     p = urllib.parse.urlsplit(u)
-    numeros = [v for n, v in urllib.parse.parse_qsl(p.query) if n.lower() in PAGINATION] + re.findall(r"/page/(\d+)/?$", p.path)
-    return any(v.isdigit() and int(v) > 1 for v in numeros)
+    parametres = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    autres = [(n, v) for n, v in parametres if n.lower() not in PAGINATION]
+    dossier = re.fullmatch(r"(.*/)page/([0-9]{1,3})/?", p.path)
+    numeros = [v for n, v in parametres if n.lower() in PAGINATION] + ([dossier[2]] if dossier else [])
+    if not any(re.fullmatch("[0-9]{1,6}", v) and int(v) > 1 for v in numeros):
+        return False
+    if not dossier and not autres and re.search(r"\.(php|aspx?|jsp|cgi|pl)$", p.path, re.I):
+        return False
+    chemin = dossier[1] if dossier else p.path
+    premieres = [p._replace(path=c, query=urllib.parse.urlencode(q)).geturl() for c in (chemin.rstrip("/"), chemin.rstrip("/") + "/")
+                 for q in (autres, [*autres, ("page", "1")], [*autres, ("paged", "1")])]
+    return any(normaliser(x) in connues for x in premieres)
 
 
 def recherche_interne(u):
-    """Page de la recherche du site (/search, ?q=, ?s=) : son contenu dépend du visiteur, son titre ne vise aucun
-    résultat de moteur."""
+    """Page de la recherche du site (/search, /recherche?q=, ?s= de WordPress à la racine ou sous une langue) : son contenu
+    dépend du visiteur, son titre ne vise aucun résultat de moteur. Ailleurs, ?q= peut désigner une page (Drupal)."""
     p = urllib.parse.urlsplit(u)
-    return bool(re.search(r"/search(/[^/]+)?/?$", p.path, re.I)) or any(
-        n.lower() in ("q", "s") for n, _ in urllib.parse.parse_qsl(p.query, keep_blank_values=True))
+    noms = {n.lower() for n, _ in urllib.parse.parse_qsl(p.query, keep_blank_values=True)}
+    return bool(re.search(r"/search(/[^/]+)?/?$", p.path, re.I)
+                or "s" in noms and re.fullmatch(r"/?([a-z]{2}(-[a-z]{2})?/?)?", p.path, re.I)
+                or noms & {"q", "s"} and re.search(r"/(search|recherche)[^/]*/?$", p.path, re.I))
 
 
 def cible_refresh(contenu, page):
@@ -388,6 +401,35 @@ def fusionner(nouvelles, anciennes):
     return tout.drop(columns="_ancienne"), tout[tout["_ancienne"]].drop(columns="_ancienne")
 
 
+def limiteur_de_robots(nouvelles, toutes, depart):
+    """Ce que les refus (429) disent de la signature de robot, pour resume.json. Un limiteur qui en demande une (Web Bot Auth,
+    en-tête Accept-Signature ; Cloudflare, Shopify) ne cède ni à l'attente ni à une allure plus lente : cause propre dans
+    le diagnostic (lib/diagnostic.py), selon que l'audit n'en avait pas (lib/signature.py), que le site ne l'a pas
+    reconnue, ou qu'elle n'est pas partie (expirée, autre nom d'hôte). nouvelles : lignes de cette exploration ; toutes :
+    les mêmes, complétées par la précédente."""
+    def demandent(t):   # lignes refusées par un limiteur qui demande une signature
+        entete = colonne(t, "resp_headers_Accept-Signature").astype(str)
+        return (t["status"].map(entier) == 429) & entete.str.contains("web-bot-auth", case=False)
+
+    resume, refus = {}, demandent(nouvelles)
+    signees = colonne(nouvelles, "kit_signee").map(lambda v: v is True or v == 1).astype(bool)
+    obtenues, refusees = int((signees & ~nouvelles["status"].map(refusee)).sum()), int((signees & refus).sum())
+    if signees.any():
+        resume["signature_robots_envoyee"] = True
+    if refusees and signature.non_reconnue(obtenues, refusees):
+        resume.update(signature_robots_demandee=True, signature_robots_refusee=True)
+        print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
+              "mal recopiée, révoquée ou créée pour un autre domaine")
+    elif (refus & ~signees).any() if signees.any() else demandent(toutes).any():
+        resume["signature_robots_demandee"] = True
+        print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
+        etat = signature.etat(depart)
+        if etat.startswith("attention"):   # expirée, parfois pendant l'audit, ou enregistrée pour un autre nom d'hôte
+            resume["signature_robots_etat"] = etat
+            print(etat)
+    return resume
+
+
 def robots_autorise(d):
     """Fonction url → autorisée par robots.txt (relevé robots.csv, règles telles que Scrapy les applique)."""
     try:
@@ -550,24 +592,7 @@ def principal(url, dossier, max_pages=2000):
         code = entier(statut)
         return code in (0, 429) or (code == 503 and limite)
 
-    # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature ; Cloudflare, Shopify) :
-    # ralentir ou attendre ne suffit pas, cause propre dans le diagnostic (lib/diagnostic.py), selon que l'audit en
-    # avait une à présenter (lib/signature.py) ou non
-    demande = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
-    if demande and df.loc[codes_df == 429, demande].astype(str).str.contains("web-bot-auth", case=False).any():
-        resume["signature_robots_demandee"] = True
-    signees = colonne(nouvelles, "kit_signee").map(lambda v: v is True or v == 1)
-    if signees.any():
-        resume["signature_robots_envoyee"] = True
-    if (signees & (nouvelles["status"].map(entier) == 429)).any():
-        resume["signature_robots_refusee"] = True
-        print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
-              "mal recopiée, révoquée ou créée pour un autre domaine")
-    elif resume.get("signature_robots_demandee"):
-        print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
-    if resume.get("signature_robots_demandee") and not signees.any() and signature.etat(depart):
-        resume["signature_robots_etat"] = signature.etat(depart)   # expirée, ou enregistrée pour un autre nom d'hôte
-        print(resume["signature_robots_etat"])
+    resume.update(limiteur_de_robots(nouvelles, df, depart))
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue
@@ -785,14 +810,14 @@ def principal(url, dossier, max_pages=2000):
         if chemin != chemin.lower():
             ajouter(u, "adresse-majuscules", chemin)
         requete = urllib.parse.urlsplit(u).query
-        if requete and not (suite_de_liste(u) and {n.lower() for n, _ in urllib.parse.parse_qsl(requete, keep_blank_values=True)} <= PAGINATION):
+        if requete and not (suite_de_liste(u, statuts) and {n.lower() for n, _ in urllib.parse.parse_qsl(requete, keep_blank_values=True)} <= PAGINATION):
             ajouter(u, "adresse-parametres", requete)
         if len(u) > ADRESSE_MAX:
             ajouter(u, "adresse-longue", f"{len(u)} caractères")
 
     # Doublons entre pages indexables ; titres, descriptions et H1 d'une pagination ou de la recherche du site exceptés
     indexables = [p for p in pages if p["indexable"]]
-    a_comparer = [p for p in indexables if not suite_de_liste(p["url"]) and not recherche_interne(p["url"])]
+    a_comparer = [p for p in indexables if not suite_de_liste(p["url"], statuts) and not recherche_interne(p["url"])]
     for champ, code in (("title", "title-double"), ("meta_description", "description-double"), ("h1", "h1-double")):
         groupes = defaultdict(list)
         for p in a_comparer:
