@@ -11,7 +11,10 @@ Sorties dans DOSSIER :
   contenus.csv     pages et articles (WordPress seulement) : titre, dates, nombre de mots, catégories
   pages_html.json  métadonnées extraites du HTML de chaque page (langue, title, Open Graph, titres…)
   liens.csv        tous les liens des pages (source, cible, ancre, rel, target) ; statuts : voir bin/liens
-  medias.csv       images (sitemap et pages) avec leur poids
+  formulaires.csv  adresses d'envoi des formulaires et leur méthode (GET, POST) : bin/liens les distingue des liens
+  medias.csv       images et leur poids : celles des pages, telles que la page les demande (taille, format servi à un
+                   navigateur), un fichier compté une fois ; puis celles que seul le sitemap déclare, fichiers
+                   d'origine qu'aucune page analysée ne charge (premiere_page : « sitemap »)
   videos.csv       vidéos YouTube intégrées ou liées et leur disponibilité (oEmbed)
   resume.json      chiffres clés pour la synthèse
 """
@@ -104,11 +107,12 @@ def contenus_wordpress(racine):
 # --- Analyse HTML --------------------------------------------------------------------------------
 
 class AnalyseurPage(HTMLParser):
-    """Extrait liens, images, iframes, balises meta et titres d'une page."""
+    """Extrait liens, formulaires, images, iframes, balises meta et titres d'une page."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.liens, self.images, self.iframes, self.meta, self.titres = [], [], [], {}, []
+        self.formulaires, self._methode = [], "GET"   # [(adresse d'envoi, méthode)], méthode du formulaire en cours
         self.lang, self.title, self.jsonld = None, "", 0
         self._dans_title, self._a, self._h = False, None, None
 
@@ -131,6 +135,12 @@ class AnalyseurPage(HTMLParser):
             self.iframes.append(a.get("src") or a.get("data-src") or "")
         elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._h = [tag, ""]
+        elif tag == "form":
+            self._methode = (a.get("method") or "get").strip().upper()
+            if a.get("action"):
+                self.formulaires.append((a["action"], self._methode))
+        elif tag in ("button", "input") and a.get("formaction"):   # bouton qui envoie ailleurs que son formulaire
+            self.formulaires.append((a["formaction"], (a.get("formmethod") or self._methode).strip().upper()))
         elif tag == "script" and a.get("type") == "application/ld+json":
             self.jsonld += 1
 
@@ -159,6 +169,64 @@ def absolue(href, page):
     if href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
         return href
     return urllib.parse.urljoin(page, href).split("#")[0]
+
+
+# --- Images ----------------------------------------------------------------------------------------
+
+# En-tête d'un navigateur : sans lui, un serveur d'images (CDN de Shopify…) envoie un format ancien, plus lourd
+ACCEPT_IMAGE = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+# Paramètres d'adresse qui changent la taille, le format ou la version d'une image, pas le fichier (Shopify,
+# WordPress.com, imgix…). Les autres le désignent (/_next/image?url=…, vignette.php?src=…).
+VARIANTE_IMAGE = {"width", "height", "w", "h", "crop", "fit", "resize", "zoom", "dpr", "scale", "pad_color", "format", "fm", "auto",
+                  "quality", "q", "strip", "ssl", "v", "ver"}
+
+
+def fichier_image(u):
+    """Clé d'un fichier image : la même pour toutes ses tailles. Shopify sert le même fichier depuis la boutique
+    (/cdn/shop/files/x.jpg, dans les pages) et son CDN (cdn.shopify.com/s/files/1/…/files/x.jpg, dans le sitemap)."""
+    p = urllib.parse.urlsplit(u)
+    m = re.match(r"/cdn/shop/(.+)", p.path) or (p.netloc.lower() == "cdn.shopify.com" and re.match(r"/s/files/(?:\d+/)+(.+)", p.path))
+    fichier = f"shopify:{m.group(1)}" if m else f"{p.scheme}://{p.netloc.lower()}{p.path}"
+    return (fichier, *sorted(c for c in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if c[0].lower() not in VARIANTE_IMAGE))
+
+
+def largeur_demandee(u):
+    """Largeur demandée au serveur d'images (Shopify : width ; WordPress.com : w, resize, fit), infinie sans
+    paramètre de taille : c'est alors le fichier d'origine."""
+    parametres = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query))
+    for nom in ("width", "w", "resize", "fit"):
+        m = re.match(r"\d+", parametres.get(nom, ""))
+        if m:
+            return int(m.group())
+    return float("inf")
+
+
+def images_a_peser(images_pages, images_sitemap):
+    """{adresse à peser : première page qui l'affiche, ou « sitemap »}, un fichier compté une fois. images_pages : liste
+    de (adresse, page) dans l'ordre des pages ; un fichier demandé en plusieurs tailles est pesé dans la plus grande."""
+    fichiers = {}
+    for adresse, page in images_pages:
+        connue = fichiers.get(fichier_image(adresse))
+        if not connue:
+            fichiers[fichier_image(adresse)] = [adresse, page]
+        elif largeur_demandee(adresse) > largeur_demandee(connue[0]):
+            connue[0] = adresse
+    for adresse in images_sitemap:
+        fichiers.setdefault(fichier_image(adresse), [adresse, "sitemap"])
+    return {adresse: page for adresse, page in fichiers.values()}
+
+
+def peser(u, telecharger=True):
+    """(statut, octets, type) d'une image, telle que le serveur l'envoie à un navigateur ; octets None si le poids reste
+    inconnu. Le serveur qui refuse HEAD ou n'y annonce pas de poids est interrogé en GET (telecharger)."""
+    entetes = {"Accept": ACCEPT_IMAGE}
+    statut, _, _, h = recuperer(u, "HEAD", delai=20, entetes=entetes)
+    h = {k.lower(): v for k, v in h.items()}
+    octets = int(h["content-length"]) if h.get("content-length", "").isdigit() else None
+    if telecharger and (statut in (403, 405, 501) or (statut == 200 and octets is None)):
+        statut, _, corps, h = recuperer(u, delai=20, entetes=entetes)
+        h, octets = {k.lower(): v for k, v in h.items()}, len(corps)
+    return statut, octets if statut == 200 else None, h.get("content-type", "")
 
 
 def reglage(nom, defaut):
@@ -207,7 +275,7 @@ def principal(url, fichier_pages, dossier):
 
     pages_sm, images_sm, _ = sitemap_tout(url)
     pages = lire_liste(fichier_pages)
-    infos, liens, images = {}, [], {}
+    infos, liens, formulaires, images = {}, [], [], []
     with cf.ThreadPoolExecutor(SIMULTANEES) as ex:
         for u, statut, finale, poids, p in ex.map(poli(analyser), pages):
             infos[u] = {"statut": statut, "url_finale": finale, "lang": p.lang, "title": html.unescape(p.title.strip()),
@@ -220,28 +288,25 @@ def principal(url, fichier_pages, dossier):
                 cible = absolue(a["href"], u)
                 liens.append({"source": u, "cible": cible, "interne": meme_site(cible, url), "ancre": a["texte"][:120],
                               "rel": a["rel"], "target": a["target"]})
-            for img in p.images:
-                if img["src"] and not img["src"].startswith("data:"):
-                    images.setdefault(absolue(img["src"], u).split("?")[0], u)
+            formulaires += [{"page": u, "adresse": absolue(action, u), "methode": methode} for action, methode in p.formulaires]
+            images += [(absolue(img["src"], u), u) for img in p.images if img["src"] and not img["src"].startswith("data:")]
     (d / "pages_html.json").write_text(json.dumps(infos, ensure_ascii=False, indent=1), encoding="utf-8")
     ecrire_csv(d / "liens.csv", liens, ["source", "cible", "interne", "ancre", "rel", "target"])
+    ecrire_csv(d / "formulaires.csv", formulaires, ["page", "adresse", "methode"])
     print(f"pages analysées : {len(infos)} ; liens : {len(liens)}")
 
-    for i in images_sm:
-        images.setdefault(i.split("?")[0], "sitemap")
-
-    def taille(u):
-        statut, _, _, h = recuperer(u, "HEAD", delai=20)
-        h = {k.lower(): v for k, v in h.items()}
-        return u, statut, int(h.get("content-length") or 0), h.get("content-type", "")
-
-    medias = []
+    a_peser = images_a_peser(images, images_sm)
+    adresses = sorted(a_peser)
     with cf.ThreadPoolExecutor(SIMULTANEES if PAUSE else SIMULTANEES * 2) as ex:   # allure prudente ou lente : pas plus
-        for u, statut, octets, type_ in ex.map(poli(taille), sorted(images)):
-            medias.append({"url": u, "statut": statut, "octets": octets, "type": type_, "premiere_page": images[u]})
+        poids = list(ex.map(poli(lambda u: peser(u, telecharger=a_peser[u] != "sitemap")), adresses))
+    medias = [{"url": u, "statut": statut, "octets": octets, "type": type_, "premiere_page": a_peser[u]}
+              for u, (statut, octets, type_) in zip(adresses, poids)]
     ecrire_csv(d / "medias.csv", medias, ["url", "statut", "octets", "type", "premiere_page"])
-    total = sum(m["octets"] for m in medias)
-    print(f"images : {len(medias)}, {total / 1e6:.1f} Mo")
+    du_sitemap = [m for m in medias if m["premiere_page"] == "sitemap"]   # déclarées, chargées par aucune page analysée
+    medias = [m for m in medias if m["premiere_page"] != "sitemap"]
+    total, total_sitemap = (sum(m["octets"] or 0 for m in groupe) for groupe in (medias, du_sitemap))
+    print(f"images des pages : {len(medias)}, {total / 1e6:.1f} Mo"
+          + (f" ; {len(du_sitemap)} autre(s) déclarée(s) au sitemap seulement, {total_sitemap / 1e6:.1f} Mo" if du_sitemap else ""))
 
     videos = set()
     for u, info in infos.items():
@@ -270,8 +335,11 @@ def principal(url, fichier_pages, dossier):
         "generateurs": sorted({i["generateur"] for i in ok if i["generateur"]}),
         "liens_internes": sum(l["interne"] for l in liens), "liens_externes": sum(not l["interne"] and l["cible"].startswith("http") for l in liens),
         "liens_ancre_vide": sum(not l["ancre"] for l in liens if l["cible"].startswith("http")),
-        "images": len(medias), "images_mo": round(total / 1e6, 1),
-        "images_lourdes": [{"url": m["url"], "ko": round(m["octets"] / 1024)} for m in sorted(medias, key=lambda m: -m["octets"])[:10]],
+        "images": len(medias), "images_mo": round(total / 1e6, 1), "images_non_pesees": sum(m["octets"] is None for m in medias),
+        "images_lourdes": [{"url": m["url"], "ko": round(m["octets"] / 1024)}
+                           for m in sorted(medias, key=lambda m: -(m["octets"] or 0))[:10] if m["octets"]],
+        "images_sitemap": len(du_sitemap), "images_sitemap_mo": round(total_sitemap / 1e6, 1),
+        "images_sitemap_non_pesees": sum(m["octets"] is None for m in du_sitemap),
         "videos": len(lignes_videos), "videos_indisponibles": sum(v["statut_oembed"] != 200 for v in lignes_videos),
     })
     (d / "resume.json").write_text(json.dumps(resume, ensure_ascii=False, indent=1), encoding="utf-8")

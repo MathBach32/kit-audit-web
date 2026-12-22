@@ -419,11 +419,11 @@ class Synthese:
             return
         casses = lire_csv(self.d / "liens/liens_casses.csv")
         par_lien = defaultdict(list)
-        for c in casses:
-            par_lien[(c["lien"], c["code"], c["detail"], c["interne"])].append(c["page"])
+        for c in casses:   # pas le détail : lychee en donne plusieurs pour un même lien (relevé d'une version antérieure)
+            par_lien[(c["lien"], c["code"], c["interne"])].append(c["page"])
         rangees = [[("html", f'<a href="{t(l)}">{t(l[:110])}</a>'), code or "–", "interne" if interne == "True" else "externe",
                     len(pages), chemin_court(pages[0])]
-                   for (l, code, detail, interne), pages in sorted(par_lien.items(), key=lambda kv: (kv[0][3] != "True", -len(kv[1])))]
+                   for (l, code, interne), pages in sorted(par_lien.items(), key=lambda kv: (kv[0][2] != "True", -len(kv[1])))]
         a_verifier = Counter(r.get("a_verifier_par_famille") or
                              {urllib.parse.urlsplit(c["lien"]).netloc: 1 for c in lire_csv(self.d / "liens/a_verifier.csv")})
         contenu = (f"<p>{r['liens_verifies']} liens vérifiés ({r['liens_uniques']} adresses différentes) sur {r['pages_analysees']} pages : "
@@ -434,8 +434,8 @@ class Synthese:
                 contenu += f'<p class="petit">… et {len(rangees) - 40} autres : voir liens/liens_casses.csv.</p>'
         if a_verifier:
             contenu += ("<h3>À vérifier dans un navigateur</h3><p>Ces liens n'ont pas pu être vérifiés automatiquement : services "
-                        "qui bloquent les robots (liste dans config/lychee.toml) ou refus temporaires du serveur. Détail dans "
-                        "liens/a_verifier.csv :</p>"
+                        "qui refusent les robots, formulaires (qu'il faut remplir pour les essayer) ou refus temporaires du "
+                        "serveur. Détail dans liens/a_verifier.csv :</p>"
                         + tableau(["Famille de liens", "#Adresses distinctes"], [[d, n] for d, n in a_verifier.most_common(20)]))
             if r.get("refus_temporaires"):
                 contenu += (f'<p class="petit">{r["refus_temporaires"]} adresse(s) refusée(s) temporairement par le serveur '
@@ -443,6 +443,9 @@ class Synthese:
         if r.get("pages_non_verifiees"):
             contenu += (f'<p class="petit">{len(r["pages_non_verifiees"])} page(s) non vérifiée(s) (refus du serveur ou relevé '
                         "interrompu) : leurs liens n'ont pas été vérifiés (liste dans liens/pages_non_verifiees.txt).</p>")
+        if r.get("adresses_action"):
+            contenu += (f'<p class="petit">{r["adresses_action"]} adresse(s) qui agissent dès qu\'on les ouvre (ajout au panier, '
+                        "achat immédiat, déconnexion) n'ont volontairement pas été ouvertes.</p>")
         couleur = "rouge" if r["liens_casses_internes"] else "orange" if r["liens_casses"] > 2 else "vert"
         self.voyant("Liens", couleur, f"{r['liens_casses']} lien(s) cassé(s) dont {r['liens_casses_internes']} interne(s) ; "
                                       f"{r['a_verifier_navigateur']} à vérifier à la main.")
@@ -470,7 +473,9 @@ class Synthese:
         if r["par_impact"].get("à vérifier"):
             contenu += ('<p class="petit">« À vérifier » : contenus intégrés (vidéos, publicités, formulaires externes) '
                         "que le test n'a pas pu analyser, ou cas qu'axe n'a pas pu trancher (texte sur une image, éléments "
-                        "superposés) ; ce n'est pas un défaut en soi, mais un point à regarder.</p>")
+                        "superposés"
+                        + (f", {r['textes_masques']} texte(s) qui n'apparaissent qu'au défilement" if r.get("textes_masques") else "")
+                        + ") ; ce n'est pas un défaut en soi, mais un point à regarder.</p>")
         graves =r["par_impact"].get("critique", 0) + r["par_impact"].get("grave", 0)
         couleur = "vert" if graves == 0 else "rouge" if r["par_impact"].get("critique", 0) else "orange"
         self.voyant("Accessibilité", couleur, f"{graves} problème(s) critique(s) ou grave(s) selon axe, sur {r['pages_testees']} pages.")
@@ -527,6 +532,12 @@ class Synthese:
             parties.append(f"<p>Le site compte {c['pages']} pages et {c['articles']} articles (API WordPress). "
                            f"Dernière modification : {date_fr(c['derniere_modification'])} ; plus ancienne : {date_fr(c['plus_ancienne_modification'])} ; "
                            f"{c['sans_texte']} contenus ont moins de 50 mots de texte.</p>")
+
+        def volume(images):
+            inconnues = r.get(f"{images}_non_pesees")
+            return (f"{r[images]} images, {virgule(r[f'{images}_mo'])} Mo au total"
+                    + (f", sans compter {inconnues} image(s) au poids inconnu" if inconnues else ""))
+
         parties.append(tableau(["", ""], [
             ["Pages analysées", r["pages_analysees"]],
             ["Logiciel déclaré", ", ".join(r["generateurs"]) or "non déclaré"],
@@ -535,12 +546,16 @@ class Synthese:
             ["Pages sans données structurées (JSON-LD)", r["sans_donnees_structurees"]],
             ["Liens internes / externes", f"{r['liens_internes']} / {r['liens_externes']}"],
             ["Liens sans texte (image seule ou vide)", r["liens_ancre_vide"]],
-            ["Images (fichiers originaux)", f"{r['images']} images, {virgule(r['images_mo'])} Mo au total"],
+            # résumé d'une version antérieure du kit : fichiers d'origine, images du seul sitemap comprises
+            ["Images des pages" if "images_sitemap" in r else "Images (fichiers originaux)", volume("images")],
+            *([["Autres images déclarées au sitemap", volume("images_sitemap") + " (fichiers d'origine, qu'aucune page analysée "
+                "ne charge)"]] if r.get("images_sitemap") else []),
             ["Vidéos YouTube / indisponibles", f"{r['videos']} / {r['videos_indisponibles']}"],
         ], "fiche"))
         if r["images_lourdes"]:
-            parties.append("<h3>Images les plus lourdes</h3>" + tableau(
-                ["Image", "#Poids"], [[("html", f'<a href="{t(i["url"])}">{t(chemin_court(i["url"])[-90:])}</a>'),
+            parties.append("<h3>Images les plus lourdes</h3>"
+                           + ("<p>Poids envoyé à un navigateur, à la taille que la page demande.</p>" if "images_sitemap" in r else "") + tableau(
+                ["Image", "#Poids"], [[("html", f'<a href="{t(i["url"])}">{t(chemin_court(i["url"].split("?")[0])[-90:])}</a>'),
                                        f"{virgule(i['ko'] / 1024)} Mo" if i["ko"] >= 1024 else f"{i['ko']} Ko"] for i in r["images_lourdes"]]))
         indispo = [v for v in lire_csv(self.d / "inventaire/videos.csv") if v["statut_oembed"] != "200"]
         if indispo:

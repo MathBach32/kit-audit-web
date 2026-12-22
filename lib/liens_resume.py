@@ -4,7 +4,8 @@
 """Résume le rapport JSON de lychee.
 
   python3 -m liens_resume DOSSIER URL
-    DOSSIER/lychee.json → liens_casses.csv, a_verifier.csv, resume.json
+    DOSSIER/lychee.json → liens_casses.csv, a_verifier.csv, resume.json ; DOSSIER/../inventaire, s'il existe, dit
+    quelles adresses sont celles de formulaires (bin/inventaire passe avant bin/liens dans bin/tout)
   python3 -m liens_resume fusionner DOSSIER
     DOSSIER/par-page/*.json (vérification page par page) → DOSSIER/lychee.json
   python3 -m liens_resume a-reverifier DOSSIER URL
@@ -40,6 +41,10 @@ FAMILLES = [  # (motif, libellé) : regroupement lisible des liens « à vérifi
 
 
 REFUS_TEMPORAIRE = "refus temporaire du serveur (protection anti-robots ou surcharge)"
+FORMULAIRE = "adresses d'envoi de formulaire (essayer le formulaire)"
+# Codes par lesquels un autre site refuse un robot (accès réservé, interdit, format non accepté) alors qu'un
+# navigateur obtient la page. Un tel refus du site audité à un lien de ses propres pages reste un lien cassé.
+REFUS_ROBOT = {401, 403, 406}
 # Liens internes distincts refusés (429, 503) à partir desquels on conclut à un blocage du poste par le
 # pare-feu de l'hébergeur (des dizaines d'adresses d'un coup), et non à une ressource qui refuse
 # toujours les robots (une ou deux adresses) : les pages concernées sont alors à vérifier de nouveau.
@@ -54,6 +59,28 @@ def refus_temporaire(code):
     except (TypeError, ValueError):
         return False
     return 300 <= code < 400 or code in (429, 503)
+
+
+def refus_robot(code):
+    try:
+        return int(code) in REFUS_ROBOT
+    except (TypeError, ValueError):
+        return False
+
+
+def adresses_formulaires(dossier):
+    """Adresses où des formulaires s'envoient (POST) et qu'aucun lien ne vise, d'après bin/inventaire ; vide sans lui.
+    lychee les demande en GET, comme un lien, et reçoit souvent une erreur (404, 405…) qui ne dit rien du formulaire.
+    Un formulaire en GET (recherche) s'ouvre, lui, à cette adresse même : son erreur est réelle."""
+    def colonnes(nom, *champs):
+        try:
+            with open(Path(dossier).parent / "inventaire" / nom, newline="", encoding="utf-8") as f:
+                return [tuple(l[c] for c in champs) for l in csv.DictReader(f)]
+        except (OSError, KeyError):
+            return []
+    formulaires = colonnes("formulaires.csv", "adresse", "methode")
+    ouvertes = {a for a, methode in formulaires if methode == "GET"} | {c for c, in colonnes("liens.csv", "cible")}
+    return {a for a, methode in formulaires if methode != "GET"} - ouvertes
 
 
 def famille(url):
@@ -147,11 +174,26 @@ def principal(dossier, site):
     d = Path(dossier)
     r = json.loads((d / "lychee.json").read_text(encoding="utf-8"))
     erreurs = list(lignes(r.get("error_map"), site, "erreur"))
-    casses = [l for l in erreurs if not refus_temporaire(l["code"])]
-    refus = [{**l, "nature": "refus temporaire", "famille": REFUS_TEMPORAIRE} for l in erreurs if refus_temporaire(l["code"])]
+    # lychee détaille une erreur la première fois (« Rejected status code: … »), puis écrit « Error (cached) » pour la
+    # même adresse trouvée sur les pages suivantes : le détail le plus parlant vaut pour toutes
+    details = {}
+    for l in erreurs:
+        details[l["lien"], l["code"]] = max(details.get((l["lien"], l["code"]), ""), l["detail"], key=len)
+    formulaires = adresses_formulaires(d)
+    casses, refus, autres = [], [], []
+    for l in erreurs:
+        l["detail"] = details[l["lien"], l["code"]]
+        if refus_temporaire(l["code"]):
+            refus.append({**l, "nature": "refus temporaire", "famille": REFUS_TEMPORAIRE})
+        elif l["lien"].split("#")[0] in formulaires:
+            autres.append({**l, "nature": "formulaire", "famille": FORMULAIRE})
+        elif not l["interne"] and refus_robot(l["code"]):
+            autres.append({**l, "nature": "refus au robot"})
+        else:
+            casses.append(l)
     exclus = list(lignes(r.get("excluded_map"), site, "anti-robots"))
     a_verifier = [l for l in exclus if not NON_A_VERIFIER.search(l["lien"])]
-    a_verifier += list(lignes(r.get("timeout_map"), site, "délai dépassé")) + refus
+    a_verifier += list(lignes(r.get("timeout_map"), site, "délai dépassé")) + refus + autres
     ecrire(d / "liens_casses.csv", casses)
     ecrire(d / "a_verifier.csv", a_verifier)
     familles = Counter()
