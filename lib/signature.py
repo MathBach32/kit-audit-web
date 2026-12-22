@@ -24,7 +24,8 @@ jamais et ne les écrit ni dans un journal, ni dans un résultat, ni sur une lig
 Elles ne partent que vers l'hôte exact pour lequel elles sont enregistrées, en https (http : vers le poste lui-même
 seulement, pour les tests). Sont signés l'exploration (SignatureRobot, middleware de Scrapy), les requêtes Python du
 kit (Signataire, pour urllib) et lychee ; ne le sont pas les outils fondés sur Chrome, curl (bin/entetes) et PageSpeed
-Insights. Limite de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre site.
+Insights. Limites de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre site, et ne
+distingue pas les ports d'un même hôte (les liens en http, eux, sont réécrits en https avant l'envoi : voir lychee()).
 """
 import base64
 import functools
@@ -42,7 +43,7 @@ from pathlib import Path
 from kit import domaine_racine, normaliser_url, recuperer
 
 NOMS = ("Signature-Input", "Signature", "Signature-Agent")
-LOCAUX = ("127.0.0.1", "localhost", "::1")
+LOCAUX = ("127.0.0.1", "localhost")
 BIENTOT = 7 * 86400   # secondes avant la fin où le journal prévient
 # Clés publiques des plateformes connues, pour contrôler une signature à la saisie sans rien demander au site
 ANNUAIRES = {"https://shopify.com": "https://shopify.com/.well-known/http-message-signatures-directory"}
@@ -82,18 +83,40 @@ def recoller(valeur):
     return re.sub(r" *\n\s*", "", re.sub(r'" *\n\s*"', '" "', valeur)).strip()
 
 
+def recoller_lignes(texte):
+    """Texte dont les lignes d'un même paragraphe sont mises bout à bout. Une ligne vide ou le nom d'un en-tête sépare deux
+    paragraphes : sans cela, la suite du message (un numéro de téléphone…) se collerait à la fin d'une valeur."""
+    texte = re.sub(r"(?im)^([^\w\n]*signature(?:-input|-agent)?[^\w\n]*)$", r"\n\1\n", texte)   # nom seul sur sa ligne
+    texte = re.sub(r"(?im)^(?=[^\w\n]*signature(?:-input|-agent)?\b)", "\n", texte)
+    return "\n".join(recoller(p) for p in re.split(r"\n\s*\n", texte))
+
+
+def reconnaitre(texte):
+    trouvees = {"Signature-Input": {recoller(v) for v in CHAMPS["Signature-Input"].findall(texte)}}
+    reste = CHAMPS["Signature-Input"].sub(" ", texte)   # il cite lui-même « signature-agent » parmi ses composants
+    trouvees["Signature"] = {re.sub(r"\s+", "", v) for v in CHAMPS["Signature"].findall(reste)}
+    agents = {re.sub(r"\s*<[^>]*>|\s+", "", v) for v in CHAMPS["Signature-Agent"].findall(reste)}
+    trouvees["Signature-Agent"] = agents or {f'"{v}"' for v in AGENT_SANS_GUILLEMETS.findall(reste)}
+    return trouvees
+
+
+def entiere(entree):
+    """Vrai si rien ne montre que Signature-Input a été coupée : usage (tag), date de fin, une valeur à chaque paramètre et
+    dix chiffres à chaque date."""
+    p = parametres(entree)
+    return {"tag", "expires"} <= set(p) and all(p.values()) and all(re.fullmatch(r"\d{10}", p[d]) for d in ("created", "expires") if d in p)
+
+
 def reperer(texte):
-    """{en-tête: ensemble des valeurs différentes trouvées dans le texte}, reconnues à leur forme. Second essai sans
-    les fins de ligne si le premier laisse un manque : une ligne trop longue a pu être coupée au milieu d'un mot."""
+    """{en-tête: ensemble des valeurs différentes trouvées dans le texte}, reconnues à leur forme. Ce que le premier essai
+    laisse manquant ou incomplet est cherché une seconde fois sans les fins de ligne : une ligne trop longue a pu être
+    coupée au milieu d'un mot."""
     texte = nettoyer(texte)
-    for essai in (texte, recoller(texte)):
-        trouvees = {"Signature-Input": {recoller(v) for v in CHAMPS["Signature-Input"].findall(essai)}}
-        reste = CHAMPS["Signature-Input"].sub(" ", essai)   # il cite lui-même « signature-agent » parmi ses composants
-        trouvees["Signature"] = {re.sub(r"\s+", "", v) for v in CHAMPS["Signature"].findall(reste)}
-        agents = {re.sub(r"\s*<[^>]*>|\s+", "", v) for v in CHAMPS["Signature-Agent"].findall(reste)}
-        trouvees["Signature-Agent"] = agents or {f'"{v}"' for v in AGENT_SANS_GUILLEMETS.findall(reste)}
-        if all(trouvees.values()) and all({"tag", "expires"} <= set(parametres(v)) for v in trouvees["Signature-Input"]):
-            break
+    trouvees = reconnaitre(texte)
+    incomplets = [n for n, v in trouvees.items() if not v or n == "Signature-Input" and not all(map(entiere, v))]
+    if incomplets:
+        seconde = reconnaitre(recoller_lignes(texte))
+        trouvees.update({n: seconde[n] for n in incomplets if seconde[n]})
     return trouvees
 
 
@@ -143,26 +166,32 @@ def extraire(texte):
     signes = composants(entree)
     if '"@authority"' not in signes or any(c.split(";")[0] not in COMPOSANTS for c in signes):
         raise Refus("cette signature ne vaut que pour une requête précise, pas pour toutes les pages du site")
+    if not entiere(entree):
+        raise Refus("la valeur Signature-Input est incomplète (date de fin absente ou coupée, par exemple) : la recopier en entier")
     fin = expiration(valeurs)
-    if not fin:
-        raise Refus("date de fin absente de Signature-Input (expires=…)")
     if fin <= time.time():
         raise Refus(f"cette signature a expiré le {jour(fin)} : en demander une nouvelle au propriétaire du site")
     return valeurs
 
 
 # --- Fichier des signatures -------------------------------------------------------------------------
+def nom_ascii(hote):
+    """Nom d'hôte en minuscules, sans accents (« café.fr » → « xn--caf-dma.fr ») ; ValueError s'il est invalide."""
+    hote = (hote or "").lower()
+    return hote if hote.isascii() else hote.encode("idna").decode("ascii")
+
+
 def fichier():
     return Path(os.environ.get("KIT_AUDIT_SIGNATURES") or Path.home() / ".config/audit-kit/signatures.json")
 
 
 def autorite(url):
     """Hôte d'une adresse, avec son port s'il n'est pas celui du protocole, comme le composant @authority d'une
-    signature (RFC 9421, 2.2.3) ; "" si une requête vers cette adresse ne doit pas être signée (http ailleurs que
-    sur le poste, adresse invalide)."""
+    signature (RFC 9421, 2.2.3) : un nom accentué s'écrit comme les outils le demandent (xn--…) ; "" si une requête
+    vers cette adresse ne doit pas être signée (http ailleurs que sur le poste, adresse invalide)."""
     try:
         p = urllib.parse.urlsplit(url)
-        hote, port = (p.hostname or "").lower(), p.port
+        hote, port = nom_ascii(p.hostname), p.port
     except ValueError:
         return ""
     if not hote or not (p.scheme == "https" or p.scheme == "http" and hote in LOCAUX):
@@ -187,7 +216,7 @@ def signatures():
     try:
         return lire()
     except (OSError, ValueError) as e:   # le message de l'exception pourrait citer le fichier : seulement son type
-        print(f"attention : {fichier()} illisible ({type(e).__name__}) : aucune signature de robot envoyée", file=sys.stderr)
+        print(f"attention : {fichier()} illisible ({type(e).__name__}) : requêtes envoyées sans signature", file=sys.stderr)
         return {}
 
 
@@ -260,21 +289,25 @@ def ouvreur():
 
 
 def hotes_du_site(url):
-    """Hôtes ayant une signature et appartenant au site d'url (www. ignoré)."""
-    racine = domaine_racine(urllib.parse.urlsplit(url).hostname or "")
-    return [h for h in signatures() if domaine_racine(urllib.parse.urlsplit("//" + h).hostname or "") == racine]
+    """Hôtes ayant une signature et appartenant au site d'url (www. ignoré), celui d'url en dernier."""
+    racine = domaine_racine(nom_ascii(urllib.parse.urlsplit(url).hostname))
+    return sorted((h for h in signatures() if domaine_racine(urllib.parse.urlsplit("//" + h).hostname or "") == racine),
+                  key=lambda h: h == autorite(url))
 
 
 def lychee(url):
-    """Configuration de lychee : en-têtes par hôte, que lychee n'envoie pas aux autres sites (sauf redirection)."""
-    blocs = []
+    """Configuration de lychee : en-têtes par nom d'hôte, que lychee n'envoie pas aux autres sites (sauf redirection). Il ne
+    regarde pas le protocole : un lien en http vers un hôte signé est réécrit en https, sinon la signature partirait en
+    clair. Chaque valeur est seule sur sa ligne : dans un message d'erreur, lychee recopie la ligne de configuration
+    qu'il ne comprend pas, celle d'un nom et non d'une valeur."""
+    tables = {}
     for hote in hotes_du_site(url):
-        local = urllib.parse.urlsplit("//" + hote).hostname in LOCAUX
-        entetes = pour(f"{'http' if local else 'https'}://{hote}/")
+        nom = urllib.parse.urlsplit("//" + hote).hostname
+        entetes = pour(f"{'http' if nom in LOCAUX else 'https'}://{hote}/")
         if entetes:
-            nom = json.dumps(urllib.parse.urlsplit("//" + hote).hostname)
-            blocs.append(f"[hosts.{nom}]\nheaders = {{ {', '.join(f'{json.dumps(n)} = {json.dumps(v)}' for n, v in entetes.items())} }}\n")
-    return "\n".join(blocs) or "# aucune signature de robot pour ce site\n"
+            tables[nom] = f"[hosts.{json.dumps(nom)}.headers]\n" + "".join(f"{json.dumps(n)} = {json.dumps(v)}\n" for n, v in entetes.items())
+    en_https = [f"^http://{re.escape(nom)}/ https://{nom}/" for nom in tables if nom not in LOCAUX]
+    return "\n".join([*([f"remap = {json.dumps(en_https)}\n"] if en_https else []), *tables.values()]) or "# aucune signature de robot pour ce site\n"
 
 
 # --- Messages et commandes ----------------------------------------------------------------------------

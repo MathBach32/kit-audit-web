@@ -365,8 +365,10 @@ sous-dossier.
   captures), `curl` (`bin/entetes`) et PageSpeed Insights ne l'envoient pas ; un site qui la
   demanderait aussi à un vrai navigateur leur resterait fermé. lychee garde les en-têtes d'un hôte en
   suivant une redirection : si une adresse du site renvoie vers un autre site, celui-ci reçoit la
-  signature, qui lui permettrait de passer le même limiteur jusqu'à sa date de fin. L'exploration et
-  l'inventaire, eux, ne l'envoient qu'à l'hôte exact, redirections comprises.
+  signature, qui lui permettrait de passer le même limiteur jusqu'à sa date de fin. Il les joint aussi à
+  tous les ports de cet hôte ; un lien en `http://` vers un hôte signé est vérifié en `https://`, pour que
+  la signature ne parte pas en clair. L'exploration et l'inventaire, eux, ne l'envoient qu'à l'hôte
+  exact, en https, redirections comprises.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parents[1]
@@ -375,15 +376,22 @@ def fabriquer(hote="boutique.example", cle=None, agent='"https://plateforme.exam
     return {"Signature-Input": f"sig1={params}", "Signature": f"sig1=:{base64.b64encode(octets).decode()}:", "Signature-Agent": agent}
 
 
-def message(v, forme="{n} :\n{v}\n\n", ordre=("Signature", "Signature-Input", "Signature-Agent")):
-    return "Bonjour,\n\nVoici les valeurs :\n\n" + "".join(forme.format(n=n, v=v[n]) for n in ordre) + "Bonne journée (à bientôt) ;\n06 00 00 00 00\n"
+def message(v, forme="{n} :\n{v}\n\n", ordre=("Signature", "Signature-Input", "Signature-Agent"), fin="Bonne journée (à bientôt) ;\n06 00 00 00 00\n"):
+    return "Bonjour,\n\nVoici les valeurs :\n\n" + "".join(forme.format(n=n, v=v[n]) for n in ordre) + fin
+
+
+def couper_avant(texte, morceau, reste):
+    """Texte où morceau est coupé par une fin de ligne, reste caractères avant sa fin."""
+    return texte.replace(morceau, f"{morceau[:-reste]}\n{morceau[-reste:]}")
 
 
 def controle_signature_lue_dans_un_message():
     """Le message du propriétaire est accepté tel qu'une messagerie le déforme, et chaque valeur en ressort intacte."""
     v = fabriquer()
     w = fabriquer(agent='sig1="https://plateforme.example"', composants='"@authority" "signature-agent";key="sig1"')
-    simple = message(v)
+    x = {**v, "Signature-Input": v["Signature-Input"] + ';alg="ed25519"'}
+    simple, entree, agent, numero = message(v), v["Signature-Input"], v["Signature-Agent"], "06 00 00 00 00\n"
+    fin_entree, fin_agent = ("Signature-Agent", "Signature", "Signature-Input"), ("Signature", "Signature-Input", "Signature-Agent")
     couper = lambda t, n: "\n".join(l[i:i + n] for l in t.split("\n") for i in range(0, max(len(l), 1), n))
     formes = {
         "valeur sous son nom": simple, "sur une ligne, autre ordre": message(v, "{n}: {v}\n", signature.NOMS),
@@ -395,10 +403,14 @@ def controle_signature_lue_dans_un_message():
         "adresse dédoublée": simple.replace('example"', 'example <https://plateforme.example>"'),
         "adresse sans guillemets": simple.replace(v["Signature-Agent"], v["Signature-Agent"].strip('"')),
         "gras": message(v, "**{n}** : `{v}`\n"),
+        # une coupure oblige à relire sans les fins de ligne : la suite du message ne doit pas s'y coller
+        "date coupée, numéro après une ligne vide": couper_avant(message(v, ordre=fin_entree, fin=numero), entree, 4),
+        "adresse coupée, numéro à la ligne suivante": couper_avant(message(v, "{n}\n{v}\n", fin_entree, numero), agent, 9),
+        "date coupée, mot sous l'adresse sans guillemets": couper_avant(message({**v, "Signature-Agent": agent.strip('"')}, "{n}: {v}\n", fin_agent, "Cordialement\n"), entree, 4),
+        "date coupée, noms seuls sur leur ligne": couper_avant(message(v, "{n}\n{v}\n", fin_agent), entree, 4),
     }
     erreurs = []
-    for nom, texte in [*formes.items(), ("agent nommé", message(w))]:
-        attendu = w if nom == "agent nommé" else v
+    for nom, texte, attendu in [*((n, t, v) for n, t in formes.items()), ("agent nommé", message(w), w), ("dernier paramètre coupé", couper_avant(message(x), x["Signature-Input"], 12), x)]:
         try:
             lu = signature.extraire(texte)
         except signature.Refus as e:
@@ -416,7 +428,9 @@ def controle_signature_inutilisable_refusee():
         "introuvable dans ce texte : Signature-Input, Signature, Signature-Agent": "Bonjour, je regarde ça demain.",
         "plusieurs signatures différentes": message(v) + message(fabriquer()),
         "pas le même nom": message({**v, "Signature": v["Signature"].replace("sig1", "sig2")}),
-        "incomplète": message({**v, "Signature": "sig1=:" + v["Signature"][6:50] + ":"}),
+        "Signature est incomplète": message({**v, "Signature": "sig1=:" + v["Signature"][6:50] + ":"}),
+        "Signature-Input est incomplète": message({**v, "Signature-Input": v["Signature-Input"][:-4]}),
+        "la valeur Signature-Input est incomplète (date": couper_avant(message(v, "{n} : {v}\n", ("Signature", "Signature-Agent", "Signature-Input"), "06 00 00 00 00\n"), v["Signature-Input"], 4),
         "pas une signature de robot": message(fabriquer(tag="autre")),
         "une requête précise": message(fabriquer(composants='"@authority" "@path" "signature-agent"')),
         "a expiré le": message(fabriquer(fin=-10)),
@@ -434,7 +448,7 @@ def controle_signature_inutilisable_refusee():
 
 @contextlib.contextmanager
 def signatures(**par_hote):
-    """Fichier de signatures provisoire (les hôtes s'écrivent avec « __ » pour « : » et « _ » pour « . »)."""
+    """Fichier de signatures provisoire (dans un nom d'hôte donné en argument, « __ » vaut « : » et « _ » vaut « . »)."""
     avant = os.environ.get("KIT_AUDIT_SIGNATURES")
     with tempfile.TemporaryDirectory() as d:
         os.environ["KIT_AUDIT_SIGNATURES"] = f"{d}/audit-kit/signatures.json"
@@ -452,14 +466,15 @@ def controle_signature_envoyee_au_seul_hote_signe():
     """pour(), etat() et urllib : hôte exact, https, non expirée ; rien ne suit une redirection vers un autre site."""
     erreurs = []
     v = fabriquer()
-    with signatures(boutique_example=v, vieille_example=fabriquer(fin=-10), www_seule_example=v):
-        oui, non = {"https://boutique.example/", "https://BOUTIQUE.example:443/a?b=1"}, {
+    with signatures(boutique_example=v, vieille_example=fabriquer(fin=-10), www_seule_example=v, **{"xn--caf-dma_example": v}):
+        oui, non = {"https://boutique.example/", "https://BOUTIQUE.example:443/a?b=1", "https://xn--caf-dma.example/", "https://Café.example/a"}, {
             "http://boutique.example/", "https://www.boutique.example/", "https://boutique.example:8443/", "https://vieille.example/",
             "https://boutique.example.pirate.example/", "https://pirate.example/?u=https://boutique.example/", "ftp://boutique.example/", "https://["}
         erreurs += [f"non signée : {u}" for u in oui if signature.pour(u) != v] + [f"signée : {u}" for u in non if signature.pour(u)]
         for url, motif in {"https://boutique.example/": "^signature de robot jointe aux requêtes vers boutique.example \\(valable",
                            "http://boutique.example/": "^signature de robot jointe", "https://vieille.example/": "a expiré le",
-                           "https://seule.example/": "vaut pour www.seule.example, pas pour seule.example", "https://autre.example/": "^$"}.items():
+                           "https://seule.example/": "vaut pour www.seule.example, pas pour seule.example", "https://autre.example/": "^$",
+                           "https://www.café.example/": "vaut pour xn--caf-dma.example, pas pour www.xn--caf-dma.example"}.items():
             if not re.search(motif, signature.etat(url)):
                 erreurs.append(f"etat({url}) : « {signature.etat(url)} »")
     with serveur(lambda c, _: (200, {"Content-Type": "text/html"}, b"<p>tiers</p>")) as (tiers, recus_tiers):
@@ -491,6 +506,37 @@ def controle_signature_envoyee_au_seul_hote_signe():
                 duree = time.monotonic() - debut
                 if q.returncode or {len(e) for _, e in recus} != {3} or {len(e) for _, e in recus_tiers} != {0} or duree < 0.7:
                     erreurs.append(f"lychee : code {q.returncode}, site {recus}, tiers {recus_tiers}, {duree:.1f} s, {q.stderr[:200]}")
+    return erreurs
+
+
+def controle_signature_configuration_de_lychee():
+    """lychee ne regarde ni le protocole ni le port d'un hôte : pas de signature en http, une seule table par nom, celle de
+    l'hôte exact ; chaque valeur seule sur sa ligne, car lychee recopie dans son message la ligne qu'il refuse."""
+    v, autre, erreurs = fabriquer(), fabriquer(), []
+    with signatures(boutique_internal__8443=autre, boutique_internal=v, **{"www_boutique_internal": autre, "ma-boutique_internal": v, "127_0_0_1__9": v}) as d:
+        texte = signature.lychee("https://boutique.internal/")
+        lu = tomllib.loads(texte)
+        if {n: h["headers"] for n, h in lu["hosts"].items()} != {"boutique.internal": v, "www.boutique.internal": autre}:
+            erreurs.append(f"tables : {sorted(lu['hosts'])}, valeurs de l'hôte exact {lu['hosts'].get('boutique.internal', {}).get('headers') == v}")
+        if tomllib.loads(signature.lychee("https://boutique.internal:8443/"))["hosts"]["boutique.internal"]["headers"] != autre:
+            erreurs.append("valeurs d'un autre port que celui du site")
+        if "remap" in tomllib.loads(signature.lychee("http://127.0.0.1:9/")):
+            erreurs.append("serveur du poste réécrit en https")
+        secrets = [x for s in (v, autre) for x in (s["Signature"][6:40], signature.parametres(s["Signature-Input"])["nonce"][:30])]
+        lignes = [l for l in texte.splitlines() if any(x in l for x in secrets)]
+        if len(lignes) != 4 or not all(re.fullmatch(r'"Signature(-Input)?" = ".*"', l) for l in lignes):
+            erreurs.append(f"{len(lignes)} ligne(s) portent une valeur secrète, au lieu de 4 qui ne portent qu'elle")
+        page = d / "page.html"
+        for url, liens in (("https://boutique.internal/", {
+                "http://boutique.internal/a?b=1": "https://boutique.internal/a?b=1", "http://boutique.internal": "https://boutique.internal/",
+                "http://www.boutique.internal/": "https://www.boutique.internal/", "https://boutique.internal/c": None, "http://boutique.internal:8080/": None,
+                "http://boutique.internal.pirate.internal/": None, "http://xboutique.internal/": None, "http://boutiquexinternal.internal/": None}),
+                ("https://ma-boutique.internal/", {"http://ma-boutique.internal/a": "https://ma-boutique.internal/a"})):
+            page.write_text("".join(f'<a href="{l}">x</a>' for l in liens), encoding="utf-8")
+            r = subprocess.run(["bash", "-c", 'lychee --config "$1/config/lychee.toml" --config <(python -m signature lychee "$2") --dump "$3"', "-", str(RACINE), url, str(page)],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, "PYTHONPATH": f"{RACINE}/lib"})
+            if r.returncode or set(r.stdout.split()) != {fin or l for l, fin in liens.items()}:
+                erreurs.append(f"adresses demandées par lychee pour {url} (code {r.returncode}) : {r.stdout.split()} {r.stderr[:200]}")
     return erreurs
 
 
