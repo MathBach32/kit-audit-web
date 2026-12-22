@@ -198,9 +198,12 @@ class Verification:
         # texte sur une image : axe ne peut pas trancher, le kit le range « à vérifier » et non en défaut
         self.exiger(any(l["regle"] == "color-contrast" and l["impact"] == "à vérifier" for l in lignes),
                     "accessibilité : le texte sur une image devrait être un contraste « à vérifier »")
-        # contact.html : trois textes animés, invisibles pour axe seul ; les deux premiers sont affichés avant la mesure. Un
-        # quatrième, trop pâle, s'efface au bout d'une minute : encore affiché, il compte parmi les défauts de contraste
+        # contact.html : trois textes animés, invisibles pour axe seul ; les deux premiers sont affichés avant la mesure. Trois
+        # autres, trop pâles, ne s'effacent qu'au bout d'une minute ou au fil du défilement : encore affichés, ils comptent
+        # parmi les défauts de contraste, avec celui de l'accueil
         self.exiger(r.get("textes_masques") == 1, f"accessibilité : {r.get('textes_masques')} texte(s) masqué(s) au lieu de 1")
+        pales = sum(int(l["occurrences"]) for l in lignes if l["regle"] == "color-contrast" and l["impact"] != "à vérifier")
+        self.exiger(pales == 4, f"accessibilité : {pales} défaut(s) de contraste au lieu de 4")
         for regle, pages in AXE.items():
             self.exiger(regles.get(regle) == pages, f"accessibilité : {regle} sur {regles.get(regle, 0)} page(s) au lieu de {pages}")
         nouvelles = set(regles) - set(AXE)

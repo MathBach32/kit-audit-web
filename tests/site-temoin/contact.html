@@ -9,7 +9,12 @@
 .animation { animation: apparition 60s }
 .defilement { opacity: .01 }
 @keyframes disparition { to { opacity: 0 } }
-.message { color: #aaa; background: #fff; animation: disparition 1s 60s forwards }
+.message, .page, .cadre p { color: #aaa; background: #fff }
+.message { animation: disparition 1s 60s forwards }
+.page { animation: disparition linear both; animation-timeline: scroll() }
+@keyframes passage { 0%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } }
+.cadre { height: 90px; overflow: auto }
+.cadre p { margin: 30px 0 300px; animation: passage linear both; animation-timeline: view() }
 </style></head>
 <body>
 <header><nav><a href="/">Accueil</a> <a href="/contact.html">Contact</a> <a href="/actualites.html">Actualités</a> <a href="/a-propos/">À propos</a></nav></header>
@@ -18,6 +23,8 @@
 <p class="animation">Texte qui met une minute à apparaître.</p>
 <p class="defilement">Texte qu'un script n'affiche qu'au défilement.</p>
 <p class="message">Message gris clair, lisible une minute avant de s'effacer.</p>
+<p class="page">Gris clair aussi, s'efface à mesure que la page défile ; ici, elle tient dans l'écran.</p>
+<div class="cadre"><p>Gris clair encore, affiché tant qu'il passe au milieu de ce cadre.</p><a href="/contact.html">Retour au formulaire</a></div>
 <video controls width="120" height="40"><img src="/logo.svg" width="120" height="40"></video>
 <form action="/envoyer" method="post"><input type="text" name="nom"> <input type="email" name="courriel" placeholder="Courriel">
 <button type="submit">Envoyer</button></form>
