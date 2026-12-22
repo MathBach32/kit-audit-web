@@ -22,7 +22,7 @@ GARDER=0; [ "${1:-}" = --garder ] && GARDER=1
 [ -z "${TMPDIR:-}" ] || [ "${#TMPDIR}" -le 60 ] || export TMPDIR=/tmp   # même garde que lib/commun.sh (socket de Chrome)
 PORT="$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 TRAVAIL="$(mktemp -d "${TMPDIR:-/tmp}/kit-verif.XXXXXX")"
-python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$TRAVAIL/serveur.log" 2>&1 &
+KIT_TEMOIN_JOURNAL="$TRAVAIL/requetes.tsv" python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$TRAVAIL/serveur.log" 2>&1 &
 SERVEUR=$!
 trap 'kill "$SERVEUR" 2> /dev/null' EXIT
 for _ in $(seq 50); do curl -sf -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.2; done
@@ -42,8 +42,10 @@ echo "bin/tout (comme depuis le menu) : code $? (journal : $TRAVAIL/tout.log)"
 # Relance partielle (comme « relancer un outil » dans l'interface) : le manifeste garde les autres outils
 "$RACINE/bin/tout" "http://127.0.0.1:$PORT/" --seulement liens --allure normale --sans-reprise --dossier "$TRAVAIL/audit" > "$TRAVAIL/relance.log" 2>&1
 echo "bin/tout --seulement liens : code $? (journal : $TRAVAIL/relance.log)"
-PYTHONPATH="$RACINE/lib" "$PYTHON" "$RACINE/tests/attendus.py" "$TRAVAIL/audit"
+PYTHONPATH="$RACINE/lib" "$PYTHON" "$RACINE/tests/attendus.py" "$TRAVAIL/audit" "$TRAVAIL/requetes.tsv"
 code=$?
+# Fonctions pures du kit, sans site ni navigateur
+PYTHONPATH="$RACINE/lib" "$PYTHON" "$RACINE/tests/unites.py" || code=1
 # Sonde d'accès (attendre_acces, lib/commun.sh) : un 429 est un refus, une page normale ne l'est pas
 refus="$(PYTHONPATH="$RACINE/lib" "$PYTHON" -m kit acces "http://127.0.0.1:$PORT/surcharge.xml")" && code=1
 [ "$refus" = "code 429 : trop de requêtes" ] || { echo "ÉCHEC      sonde d'accès : « $refus » pour un 429"; code=1; }

@@ -23,6 +23,7 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
                                      cet audit et les prochains audits du site
 """
 import csv
+import functools
 import glob
 import json
 import os
@@ -88,10 +89,20 @@ def slug(url):
     return s[:80] or "accueil"
 
 
+@functools.lru_cache(maxsize=None)
+def adresses_action():
+    """Expression des adresses qui agissent dès qu'on les ouvre (config/adresses_action.txt) : achat immédiat,
+    ajout au panier, déconnexion. Aucun outil du kit ne les demande."""
+    motifs = lire_liste(os.path.join(RACINE, "config", "adresses_action.txt"))
+    return re.compile("|".join(f"(?:{m})" for m in motifs) or r"(?!)")
+
+
 def est_page(url):
-    """Vrai si l'URL ressemble à une page HTML (ni ressource, ni fichier téléchargeable)."""
+    """Vrai si l'URL ressemble à une page HTML (ni ressource, ni fichier téléchargeable, ni adresse qui agit
+    dès qu'on l'ouvre)."""
     p = urllib.parse.urlsplit(url)
-    return p.scheme in ("http", "https") and "/wp-content/" not in p.path and not EXTENSIONS_RESSOURCES.search(p.path)
+    return (p.scheme in ("http", "https") and "/wp-content/" not in p.path and not EXTENSIONS_RESSOURCES.search(p.path)
+            and not adresses_action().search(url))
 
 
 def recuperer(url, methode="GET", delai=30, entetes=None):

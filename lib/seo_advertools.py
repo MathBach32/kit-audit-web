@@ -51,7 +51,7 @@ from protego import Protego
 from w3lib.url import canonicalize_url
 
 from entetes_resume import SECURITE
-from kit import UA, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
+from kit import UA, adresses_action, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
 
 RACINE = Path(__file__).resolve().parents[1]
 RENONCE = ".renonce"             # marque posée par lib/scrapy_attente.py quand l'exploration s'arrête
@@ -164,8 +164,9 @@ def hotes_du_site(url):
 
 
 def exclusions():
-    """Expression des adresses à ne pas traiter comme des pages (config/exclusions_pages.txt)."""
-    return "|".join(lire_liste(RACINE / "config/exclusions_pages.txt"))
+    """Expression des adresses à ne pas traiter comme des pages (config/exclusions_pages.txt), et de celles qui
+    agissent dès qu'on les ouvre : ajout au panier, déconnexion (config/adresses_action.txt)."""
+    return "|".join([*lire_liste(RACINE / "config/exclusions_pages.txt"), adresses_action().pattern])
 
 
 def cible_refresh(contenu, page):

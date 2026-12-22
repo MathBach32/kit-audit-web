@@ -21,7 +21,7 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
-from kit import meme_site
+from kit import adresses_action, meme_site
 
 # Liens exclus de lychee qu'il n'y a pas lieu de vérifier à la main : vidéos YouTube (vérifiées
 # par bin/inventaire, oEmbed), points d'accès techniques que lychee écarte de lui-même
@@ -65,11 +65,14 @@ def famille(url):
 
 
 def lignes(carte, site, nature):
+    """Liens d'une carte de lychee, sans doublon par page. Les adresses qui agissent dès qu'on les ouvre (ajout au
+    panier, déconnexion : config/adresses_action.txt) n'y sont pas : ni cassées ni à vérifier à la main, même
+    dans le relevé d'une version antérieure du kit, qui les ouvrait."""
     vues = set()
     for source, liens in (carte or {}).items():
         for l in liens:
             cle = (source, l["url"])
-            if cle in vues:
+            if cle in vues or adresses_action().search(l["url"]):
                 continue
             vues.add(cle)
             statut = l.get("status") or {}
@@ -164,6 +167,9 @@ def principal(dossier, site):
         "a_verifier_par_famille": dict(familles.most_common()),
         "redirections": r.get("redirects", 0),
         "refus_temporaires": len({l["lien"] for l in refus}),
+        # écartées de lychee (excluded_map) : jamais ouvertes, contrairement au relevé d'une version antérieure
+        "adresses_action": len({l["url"] for ls in (r.get("excluded_map") or {}).values() for l in ls
+                                if adresses_action().search(l["url"])}),
         "pages_non_verifiees": [l.strip() for l in (d / "pages_non_verifiees.txt").read_text(encoding="utf-8").splitlines()
                                 if l.strip()] if (d / "pages_non_verifiees.txt").exists() else [],
     }

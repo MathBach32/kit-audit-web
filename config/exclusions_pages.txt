@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 #
 # Adresses à ne pas traiter comme des pages à auditer (expressions régulières, une par ligne).
-# Utilisé par bin/seo : ni explorées, ni reprises dans la liste des pages à auditer.
+# Utilisé par bin/seo : ni explorées, ni reprises dans la liste des pages à auditer. Les adresses qui
+# agissent dès qu'on les ouvre (ajout au panier, déconnexion) sont dans config/adresses_action.txt.
 [?&]share=
 [?&]replytocom=
 [?&]like_comment=

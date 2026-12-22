@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Compare un audit du site témoin (tests/site-temoin) avec les défauts qu'on y a placés.
 
-  python3 tests/attendus.py DOSSIER_AUDIT
+  python3 tests/attendus.py DOSSIER_AUDIT [JOURNAL_DU_SERVEUR]
 
 Le danger visé n'est pas le plantage, qui se voit, mais l'outil mis à jour qui change son format
 de sortie : le kit lirait alors « 0 problème » et le rapport paraîtrait propre. Chaque défaut
@@ -84,6 +84,9 @@ SEMANTIQUE = {"/": ("Organization, WebSite", ""), "/profond/2.html": ("WebPage (
 PAGES_200 = 23      # pages HTML en 200, reprises par les autres outils
 SEO_RESUME = {"pages_html": 26, "pages_sitemap_seules": 3, "redirections": 3, "orphelines": 2, "profondeur_max": 4}
 EXCLUES = ("replytocom", "/feed/", "wp-login")   # config/exclusions_pages.txt : jamais explorées ni auditées
+# config/adresses_action.txt : ouvrent une commande, remplissent le panier ou déconnectent ; aucun outil ne doit
+# les demander (tests/verifier.sh le contrôle dans le journal du serveur). Adresses de tests/site-temoin/index.html.
+ACTIONS = ("/buy/", "/cart/add", "add-to-cart=", "/panier?add=1", "/user/logout")
 # Règles axe attendues : règle → pages
 AXE = {"image-alt": 1, "label": 1, "color-contrast": 1, "link-name": 1, "document-title": 2, "html-has-lang": 2,
        "meta-refresh": 1}
@@ -142,7 +145,7 @@ class Verification:
         jamais = set(lire_catalogue()) - set(trouves)   # le site témoin doit déclencher chaque contrôle du catalogue
         self.exiger(not jamais, f"seo : contrôles du catalogue jamais déclenchés sur le site témoin : {sorted(jamais)}")
         for p in self.lire_csv("seo/pages.csv"):
-            self.exiger(not any(x in p["url"] for x in EXCLUES), f"seo : adresse exclue explorée : {p['url']}")
+            self.exiger(not any(x in p["url"] for x in EXCLUES + ACTIONS), f"seo : adresse exclue explorée : {p['url']}")
         # toutes les pages en 200 sauf la page de redirection meta refresh, qui n'est pas contrôlée plus avant
         self.exiger(len(trouves.get("entetes-securite", ())) == PAGES_200 - 1, f"seo : en-têtes de sécurité absents sur "
                     f"{len(trouves.get('entetes-securite', ()))} pages au lieu de {PAGES_200 - 1}")
@@ -174,6 +177,11 @@ class Verification:
         self.exiger("/defi.xml" not in casses and "/defi.xml" not in a_verifier, "liens : le défi par cookie de /defi.xml n'a pas été franchi")
         speciaux = [l["lien"] for l in self.lire_csv("liens/a_verifier.csv") if l["lien"].startswith(("tel:", "mailto:"))]
         self.exiger(not speciaux, f"liens : liens téléphone ou courriel classés à vérifier ({speciaux[:3]})")
+        actions = [l["lien"] for f in ("a_verifier", "liens_casses") for l in self.lire_csv(f"liens/{f}.csv")
+                   if any(a in l["lien"] for a in ACTIONS)]
+        self.exiger(not actions and r.get("adresses_action") == len(ACTIONS),
+                    f"liens : adresses d'ajout au panier ou de déconnexion listées ({actions}), {r.get('adresses_action')} "
+                    f"écartée(s) au lieu de {len(ACTIONS)}")
         # la page de redirection meta refresh n'a aucun lien à vérifier
         self.exiger(r.get("pages_analysees") == PAGES_200 - 1, f"liens : {r.get('pages_analysees')} pages analysées au lieu de {PAGES_200 - 1}")
         self.exiger(r.get("redirections", 0) >= 2, f"liens : {r.get('redirections')} redirection(s) au lieu d'au moins 2")
@@ -238,7 +246,16 @@ class Verification:
         domaines = {x["domaine"] for x in v.get("voyants", []) if x.get("couleur") != "gris"}
         self.exiger({"Balisage sémantique", "Ergonomie"} <= domaines, f"synthèse : voyants {sorted(domaines)}")
 
-    def lancer(self):
+    def requetes(self, journal):
+        """Journal du serveur témoin (KIT_TEMOIN_JOURNAL) : ce que les outils ont vraiment demandé au site."""
+        chemins = [l.split("\t")[2] for l in Path(journal).read_text(encoding="utf-8").splitlines()]
+        self.exiger("/page-absente.html" in chemins, "journal du serveur : /page-absente.html jamais demandée (journal incomplet ?)")
+        ouvertes = sorted({c for c in chemins if any(a in c for a in ACTIONS)})
+        self.exiger(not ouvertes, f"adresses d'ajout au panier ou de déconnexion ouvertes par un outil : {ouvertes}")
+
+    def lancer(self, journal=None):
+        if journal:
+            self.requetes(journal)
         for etape in (self.manifeste, self.seo, self.liens, self.accessibilite, self.inventaire, self.mesures, self.synthese):
             try:
                 etape()
@@ -253,7 +270,7 @@ class Verification:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
-    sys.exit(Verification(sys.argv[1]).lancer())
+    sys.exit(Verification(sys.argv[1]).lancer(*sys.argv[2:]))

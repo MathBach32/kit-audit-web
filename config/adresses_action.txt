@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 SIM32 (EURL SERVICES INFORMATIQUES MIELAN 32) <https://sim32.fr>
+# Sous licence EUPL v. 1.2 — dépôt d'origine : https://github.com/MathBach32/kit-audit-web
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Adresses qui agissent dès qu'on les ouvre, au lieu d'afficher une page : achat immédiat, ajout au panier,
+# déconnexion (expressions régulières, une par ligne). Aucun outil du kit ne les demande : bin/seo ne les
+# explore pas, bin/liens les écarte de lychee (--exclude), et ni les listes de pages (est_page, lib/kit.py)
+# ni le résumé des liens (lib/liens_resume.py) ne les retiennent.
+# Constaté le 22/12/2026 sur une boutique Shopify : lychee avait suivi la balise <link> « achat immédiat » de
+# chaque fiche produit et ouvert une commande par produit.
+# Syntaxe commune à Python et à Rust (lychee) : ni (?=…) ni (?<=…), ni drapeau (?i).
+
+# Shopify : achat immédiat et lien permanent de panier (/buy/ ou /cart/<variante>:<quantité>)
+/(buy|cart)/\d+(:|%3[Aa])\d
+# Shopify, Magento : ajout au panier, modification et vidage du panier
+/cart/(add|change|update|clear)([/?#.]|$)
+# WooCommerce : ajout au panier, retrait, lien de commande directe ; liste d'envies (YITH)
+[?&](add-to-cart|remove_item|undo_item|wc-ajax|add_to_wishlist)=
+/checkout-link/
+# PrestaShop : ajout, retrait et changement de quantité
+[?&](add|delete|update)=1([&#]|$)
+# Easy Digital Downloads
+[?&]edd_action=
+# Déconnexion : Shopify et Magento, WooCommerce, PrestaShop, WordPress, Drupal, Joomla
+/account/logout([/?#]|$)
+/customer-logout([/?#]|$)
+[?&]mylogout=
+[?&]action=logout([&#]|$)
+/user/logout([/?#]|$)
+[?&]task=user\.logout
