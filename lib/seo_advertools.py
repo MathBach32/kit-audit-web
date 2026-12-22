@@ -39,6 +39,7 @@ import os
 import re
 import sys
 import urllib.parse
+import urllib.request
 import zlib
 from collections import Counter, defaultdict, deque
 from itertools import zip_longest
@@ -50,6 +51,7 @@ import pandas as pd
 from protego import Protego
 from w3lib.url import canonicalize_url
 
+import signature
 from entetes_resume import SECURITE
 from kit import UA, adresses_action, est_page, largeur_px, lire_catalogue, lire_liste, meme_site, recuperer
 
@@ -200,7 +202,8 @@ def crawler(urls, sortie, dossier, max_pages, suivre):
                   "DOWNLOAD_DELAY": reglage("SEO_DELAI", 0.25), "RETRY_TIMES": 3,
                   # Retry-After respecté (lib/scrapy_attente.py) ; le 429 n'est plus réessayé en rafale par
                   # Scrapy (liste en texte : advertools passerait une liste en JSON, que Scrapy découperait mal)
-                  "DOWNLOADER_MIDDLEWARES": {"scrapy_attente.AttenteRetryAfter": 560},
+                  # signature de robot posée juste avant l'envoi (lib/signature.py), s'il y en a une pour ce site
+                  "DOWNLOADER_MIDDLEWARES": {"scrapy_attente.AttenteRetryAfter": 560, "signature.SignatureRobot": 990},
                   # pas plus de requêtes en cours que n'en accepte le site : sinon Scrapy en met d'avance dans la
                   # file du téléchargeur (16 par défaut), qui partiraient pendant une attente demandée par le serveur
                   "CONCURRENT_REQUESTS": int(reglage("SEO_SIMULTANEES", 4)),
@@ -394,6 +397,8 @@ def principal(url, dossier, max_pages=2000):
     (d / RENONCE).unlink(missing_ok=True)
     catalogue = lire_catalogue()
     resume = {"site": url}
+    # advertools lit robots.txt et les sitemaps par urllib.request.urlopen : signés eux aussi
+    urllib.request.install_opener(signature.ouvreur())
 
     def terminer(erreur):
         resume["erreur"] = erreur
@@ -524,11 +529,23 @@ def principal(url, dossier, max_pages=2000):
         return code in (0, 429) or (code == 503 and limite)
 
     # Limiteur de robots qui demande une signature (Web Bot Auth, en-tête Accept-Signature ; Cloudflare, Shopify) :
-    # ralentir ou attendre ne suffit pas, cause propre dans le diagnostic (lib/diagnostic.py)
-    signature = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
-    if signature and df.loc[codes_df == 429, signature].astype(str).str.contains("web-bot-auth", case=False).any():
+    # ralentir ou attendre ne suffit pas, cause propre dans le diagnostic (lib/diagnostic.py), selon que l'audit en
+    # avait une à présenter (lib/signature.py) ou non
+    demande = next((c for c in df.columns if c.lower() == "resp_headers_accept-signature"), None)
+    if demande and df.loc[codes_df == 429, demande].astype(str).str.contains("web-bot-auth", case=False).any():
         resume["signature_robots_demandee"] = True
+    signees = colonne(nouvelles, "kit_signee").map(lambda v: v is True or v == 1)
+    if signees.any():
+        resume["signature_robots_envoyee"] = True
+    if (signees & (nouvelles["status"].map(entier) == 429)).any():
+        resume["signature_robots_refusee"] = True
+        print("refus du limiteur de robots du site malgré la signature de robot envoyée (Web Bot Auth) : elle est sans doute "
+              "mal recopiée, révoquée ou créée pour un autre domaine")
+    elif resume.get("signature_robots_demandee"):
         print("refus du limiteur de robots du site : il demande une signature de robot (Web Bot Auth, en-tête Accept-Signature)")
+    if resume.get("signature_robots_demandee") and not signees.any() and signature.etat(depart):
+        resume["signature_robots_etat"] = signature.etat(depart)   # expirée, ou enregistrée pour un autre nom d'hôte
+        print(resume["signature_robots_etat"])
     df["_entete_link"] = colonne(df, "resp_headers_Link")
 
     # Redirections (chaînes résolues) et statut de chaque adresse connue

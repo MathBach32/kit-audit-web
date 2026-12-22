@@ -13,7 +13,9 @@ Utilisable aussi en ligne de commande depuis les scripts shell :
   python3 -m kit version-navigateur CHEMIN → « Google Chrome 155.0… », « Chromium 157.0… » (« … snap » pour le snap)
   python3 -m kit node              → chemin de Node (celui du PATH s'il est assez récent, sinon une version de nvm)
   python3 -m kit acces URL         → « ok » (code 0), sinon la raison du refus (code 1) : voir acces() ;
-                                     2e ligne « attendre N » si le serveur demande N secondes (Retry-After)
+                                     2e ligne « attendre N » si le serveur demande N secondes (Retry-After).
+                                     Sans signature de robot (lib/signature.py), comme le navigateur qui mesure
+                                     ensuite la page ; KIT_ACCES_SIGNE=1 : avec, comme lychee (bin/liens)
   python3 -m kit statut URL        → code HTTP final d'une requête GET (redirections suivies), 0 sans réponse
   python3 -m kit allure DOSSIER    → allure de l'audit (voir allure()) puis ses réglages, « CLÉ=valeur »
                                      (KIT_PAUSES_MAX=N : pauses plafonnées à N s, pour les tests)
@@ -105,13 +107,15 @@ def est_page(url):
             and not adresses_action().search(url))
 
 
-def recuperer(url, methode="GET", delai=30, entetes=None):
-    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse."""
+def recuperer(url, methode="GET", delai=30, entetes=None, signer=True):
+    """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse. signer : joindre la signature de
+    robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py)."""
+    from signature import ouvreur   # import tardif : signature se sert lui-même de ce module
     h = {"User-Agent": UA, "Accept-Language": "fr,en;q=0.8"}
     h.update(entetes or {})
     req = urllib.request.Request(url, method=methode, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=delai) as r:
+        with (ouvreur() if signer else urllib.request.build_opener()).open(req, timeout=delai) as r:
             corps = r.read() if methode == "GET" else b""
             return r.status, r.geturl(), corps, dict(r.headers)
     except urllib.error.HTTPError as e:
@@ -137,12 +141,12 @@ def attente_demandee(entetes, maxi=900):
         return 0
 
 
-def acces(url, delai=20):
+def acces(url, delai=20, signer=False):
     """("", 0) si le site répond normalement (y compris par une redirection ou une erreur 404 ou 500),
     sinon (raison du refus, secondes demandées par Retry-After) : code 429 ou 503, ou aucune réponse
     (connexion ou négociation TLS refusée, comme quand un pare-feu bloque l'adresse du poste). Une
-    seule requête GET, sans relance."""
-    statut, _, corps, entetes = recuperer(url, delai=delai)
+    seule requête GET, sans relance ; sans signature de robot sauf demande contraire (signer)."""
+    statut, _, corps, entetes = recuperer(url, delai=delai, signer=signer)
     if statut in CODES_REFUS:
         return f"code {statut} : {CODES_REFUS[statut]}", attente_demandee(entetes)
     if not statut:
@@ -418,7 +422,7 @@ def _principal(argv):
         print(chemin or message(), file=sys.stdout if chemin else sys.stderr)
         return 0 if chemin else 1
     if len(argv) == 3 and argv[1] == "acces":
-        raison, attente = acces(argv[2])
+        raison, attente = acces(argv[2], signer=os.environ.get("KIT_ACCES_SIGNE") == "1")
         print(raison or "ok")
         if attente:
             print(f"attendre {attente}")

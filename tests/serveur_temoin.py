@@ -9,15 +9,19 @@ serveur de fichiers ne sait pas produire (redirections, délai, en-tête X-Robot
 
 « {{base}} » est remplacé dans les fichiers texte par l'adresse du serveur (http://hôte:port).
 
-Pour les tests de blocage et de débit (tests/reprise.sh) :
+Pour les tests de blocage, de débit et de signature (tests/reprise.sh, tests/signature.sh) :
   KIT_TEMOIN_REFUS=FICHIER    chemins (un par ligne, « * » pour tous) auxquels répondre 429 « Ralentissez »,
                               comme un hébergeur qui bloque le poste ; « chemin N » : seulement les N
                               premières requêtes (blocage qui se lève) ; « chemin N CODE » ou
                               « chemin - CODE » : répondre CODE (503 : page en maintenance) au lieu de 429 ;
                               fichier relu à chaque requête
   KIT_TEMOIN_SIGNATURE=FICHIER  si ce fichier existe, les 429 demandent une signature de robot (en-tête
-                              Accept-Signature … tag="web-bot-auth"), comme le limiteur de robots de Shopify
+                              Accept-Signature … tag="web-bot-auth"), comme le limiteur de robots de Shopify ; si
+                              en plus il contient une valeur, une requête qui la porte dans son en-tête Signature,
+                              avec Signature-Input et Signature-Agent, n'est jamais refusée
   KIT_TEMOIN_JOURNAL=FICHIER  une ligne par requête : heure (s), méthode, chemin, code
+  KIT_TEMOIN_SIGNEES=FICHIER  une ligne par requête : heure (s), méthode, chemin, « valable », « refusée » (signature
+                              partielle ou d'une autre valeur) ou « aucune »
 """
 import os
 import sys
@@ -60,6 +64,13 @@ def refuse(chemin):
     return 0
 
 
+def signature_attendue():
+    try:
+        return Path(os.environ["KIT_TEMOIN_SIGNATURE"]).read_text(encoding="utf-8").strip()
+    except (KeyError, OSError):
+        return ""
+
+
 class Gestionnaire(SimpleHTTPRequestHandler):
     def log_message(self, *args):  # silencieux : le kit a ses propres journaux
         pass
@@ -76,10 +87,19 @@ class Gestionnaire(SimpleHTTPRequestHandler):
     def do_GET(self):
         self.repondre(corps=True)
 
+    def signature(self):
+        recus = [self.headers.get(n, "") for n in ("Signature", "Signature-Input", "Signature-Agent")]
+        etat = "aucune" if not any(recus) else "valable" if all(recus) and recus[0] == signature_attendue() else "refusée"
+        if os.environ.get("KIT_TEMOIN_SIGNEES"):
+            with VERROU, open(os.environ["KIT_TEMOIN_SIGNEES"], "a", encoding="utf-8") as f:
+                f.write(f"{time.time():.3f}\t{self.command}\t{self.path}\t{etat}\n")
+        return etat
+
     def repondre(self, corps):
         chemin = self.path.split("?", 1)[0].split("#", 1)[0]
+        signature = self.signature()
         time.sleep(DELAIS.get(chemin, 0))
-        code = refuse(chemin)
+        code = 0 if signature == "valable" else refuse(chemin)
         if code == 429:
             entetes = {"Retry-After": "1"}
             if os.path.exists(os.environ.get("KIT_TEMOIN_SIGNATURE", "/nonexistent")):

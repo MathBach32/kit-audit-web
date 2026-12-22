@@ -47,6 +47,7 @@ SERVEUR=$!
 trap 'kill "$SERVEUR" 2> /dev/null' EXIT
 for _ in $(seq 50); do curl -sf -o /dev/null "$URL" && break; sleep 0.2; done
 export KIT_PAUSES_ACCES="1 1" KIT_PAUSES_MAX=0 KIT_PAUSE_REPRISE=0
+export KIT_AUDIT_SIGNATURES="$T/signatures.json"   # aucune : jamais celles enregistrées sur ce poste
 code=0
 ok() { echo "OK         $*"; }
 ko() { echo "ÉCHEC      $*"; code=1; }

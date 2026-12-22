@@ -8,20 +8,29 @@
 # défauts attendus (tests/attendus.py). L'audit tourne comme depuis le menu des applications, où nvm
 # n'est pas chargé : un node hors service masque celui du poste, que les commandes doivent retrouver
 # par un nvm factice. Vérifie aussi la recherche de Node (tests/node.sh), l'entrée du menu et le mode
-# lanceur de l'interface (tests/lanceur.sh), ainsi que les blocages, la reprise et le diagnostic
-# (tests/reprise.sh). À lancer après chaque mise à jour des dépendances ou du kit.
+# lanceur de l'interface (tests/lanceur.sh), les blocages, la reprise et le diagnostic (tests/reprise.sh),
+# et la signature de robot (tests/signature.sh). À lancer après chaque mise à jour des dépendances ou du kit.
 #
-# Usage : tests/verifier.sh [--garder]
-#   --garder  conserve le dossier d'audit (sinon supprimé si tout est conforme)
+# Usage : tests/verifier.sh [--garder] [--audit-seul]
+#   --garder      conserve le dossier d'audit (sinon supprimé si tout est conforme)
+#   --audit-seul  sans les quatre autres scripts de tests, que l'on peut alors lancer à part, en même temps
 #
 # Le navigateur est celui du kit (CHROME_PATH, sinon détection). Code de retour : 0 si conforme.
 set -uo pipefail
 RACINE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PYTHON="$RACINE/.venv/bin/python"; [ -x "$PYTHON" ] || PYTHON=python3
-GARDER=0; [ "${1:-}" = --garder ] && GARDER=1
+GARDER=0; AUDIT_SEUL=0
+for option in "$@"; do
+  case "$option" in
+    --garder) GARDER=1 ;;
+    --audit-seul) AUDIT_SEUL=1 ;;
+    *) echo "option inconnue : $option (tests/verifier.sh [--garder] [--audit-seul])" >&2; exit 2 ;;
+  esac
+done
 [ -z "${TMPDIR:-}" ] || [ "${#TMPDIR}" -le 60 ] || export TMPDIR=/tmp   # même garde que lib/commun.sh (socket de Chrome)
 PORT="$("$PYTHON" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 TRAVAIL="$(mktemp -d "${TMPDIR:-/tmp}/kit-verif.XXXXXX")"
+export KIT_AUDIT_SIGNATURES="$TRAVAIL/signatures.json"   # jamais les signatures de robot enregistrées sur ce poste
 KIT_TEMOIN_JOURNAL="$TRAVAIL/requetes.tsv" python3 "$RACINE/tests/serveur_temoin.py" "$PORT" > "$TRAVAIL/serveur.log" 2>&1 &
 SERVEUR=$!
 trap 'kill "$SERVEUR" 2> /dev/null' EXIT
@@ -44,7 +53,7 @@ echo "bin/tout (comme depuis le menu) : code $? (journal : $TRAVAIL/tout.log)"
 echo "bin/tout --seulement liens : code $? (journal : $TRAVAIL/relance.log)"
 PYTHONPATH="$RACINE/lib" "$PYTHON" "$RACINE/tests/attendus.py" "$TRAVAIL/audit" "$TRAVAIL/requetes.tsv"
 code=$?
-# Fonctions pures du kit, sans site ni navigateur
+# Fonctions du kit une à une, sans site témoin ni navigateur
 PYTHONPATH="$RACINE/lib" "$PYTHON" "$RACINE/tests/unites.py" || code=1
 # Sonde d'accès (attendre_acces, lib/commun.sh) : un 429 est un refus, une page normale ne l'est pas
 refus="$(PYTHONPATH="$RACINE/lib" "$PYTHON" -m kit acces "http://127.0.0.1:$PORT/surcharge.xml")" && code=1
@@ -86,8 +95,8 @@ ok = ancien[0] == "vert" and zero[0] == "gris" and partiel[0] == "orange" and "2
 print(f"{'OK' if ok else 'ÉCHEC':<10} synthèse, voyant du référencement : ancien {ancien[0]}, aucune page {zero[0]}, partiel {partiel[0]} ({partiel[1]})")
 sys.exit(0 if ok else 1)
 PY
-"$RACINE/tests/reprise.sh" || code=1
-"$RACINE/tests/node.sh" || code=1
-"$RACINE/tests/lanceur.sh" || code=1
+if [ "$AUDIT_SEUL" = 0 ]; then
+  for suite in reprise signature node lanceur; do "$RACINE/tests/$suite.sh" || code=1; done
+fi
 if [ "$code" -eq 0 ] && [ "$GARDER" = 0 ]; then rm -rf "$TRAVAIL"; else echo "résultats conservés : $TRAVAIL"; fi
 exit "$code"

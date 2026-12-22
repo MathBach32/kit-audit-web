@@ -39,10 +39,15 @@ LYCHEE="${KIT_LYCHEE:-lychee}"   # tests : KIT_LYCHEE désigne un faux lychee (p
 EXCLUSIONS=()
 while IFS= read -r motif; do EXCLUSIONS+=(--exclude "$motif"); done < <(pages_restantes "$KIT_RACINE/config/adresses_action.txt")
 [ "${#EXCLUSIONS[@]}" -gt 0 ] || echec "config/adresses_action.txt absent ou vide : le relevé ouvrirait des paniers"
+# signature : en-têtes de la signature de robot enregistrée pour ce site, s'il y en a une (lib/signature.py) ; seconde
+# configuration de lychee, lue dans un tube pour ne paraître ni sur le disque ni sur la ligne de commande (ps).
+# À écrire tel quel, --config <(signature), devant chaque appel : dans un tableau, bash fermerait le tube trop tôt.
+signature() { "$PYTHON" -m signature lychee "$SITE_URL"; }
+export KIT_ACCES_SIGNE=1   # attendre_acces : le site répond-il à une requête signée, comme celles de lychee ?
 # verifier SIMULTANEES INTERVALLE : relevé des liens, au débit donné par hôte ; les cookies de défi des
 # protections anti-robots sont conservés (lychee refuse une option répétée : le débit n'est donné qu'ici)
 verifier() {
-  "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --files-from "$pages" \
+  "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --config <(signature) --user-agent "$KIT_UA" --files-from "$pages" \
     "${EXCLUSIONS[@]}" --host-concurrency "$1" --host-request-interval "$2" \
     --cookie-jar "$SORTIE/cookies.json" --format json --output "$SORTIE/lychee.json" -v < /dev/null 2>> "$SORTIE/journal.txt"
 }
@@ -66,7 +71,7 @@ page_par_page() {
   while read -r page; do
     n=$((n + 1))
     echo "=== page $n : $page" >> "$SORTIE/journal.txt"
-    (cd "$SORTIE" && "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --user-agent "$KIT_UA" --cache \
+    (cd "$SORTIE" && "$LYCHEE" --config "$KIT_RACINE/config/lychee.toml" --config <(signature) --user-agent "$KIT_UA" --cache \
       --cache-exclude-status "429, 503" "${EXCLUSIONS[@]}" \
       --cookie-jar "$SORTIE/cookies.json" --host-concurrency 1 --host-request-interval "$LENT" \
       --format json --output "$SORTIE/par-page/$n.json" -v "$page" < /dev/null 2>> "$SORTIE/journal.txt")

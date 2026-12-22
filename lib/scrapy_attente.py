@@ -20,6 +20,11 @@ requêtes encore en file sont abandonnées sans partir, et les passes suivantes 
 même dossier) n'envoient rien, grâce à la marque KIT_MARQUE_RENONCE. Continuer au rythme normal ne
 ferait qu'accumuler les refus d'un serveur qui bloque. Les pages non obtenues restent « à reprendre ».
 
+Une requête partie avec une signature de robot (lib/signature.py) et refusée quand même a une signature non
+valable (« If your crawler is receiving rate-limiting errors, then your signature isn't valid », aide de
+Shopify) : insister ne servirait qu'à accumuler les refus. Une page est alors laissée de côté après
+REFUS_SIGNEE attentes, et l'exploration s'arrête dès qu'une autre est refusée ensuite.
+
 Un 503 sans Retry-After est une page en erreur : il suit le chemin ordinaire (RetryMiddleware). Le 429
 est retiré de RETRY_HTTP_CODES par seo_advertools : ce middleware s'en charge seul, sans renvoi en
 rafale une fois qu'il a renoncé ; un 503 avec Retry-After auquel il renonce n'est pas non plus renvoyé
@@ -34,6 +39,7 @@ from scrapy.exceptions import IgnoreRequest
 from kit import attente_demandee
 
 logger = logging.getLogger(__name__)
+REFUS_SIGNEE = 2   # attentes accordées à une page demandée avec une signature de robot
 
 
 class AttenteRetryAfter:
@@ -121,10 +127,13 @@ class AttenteRetryAfter:
         # un nouveau refus, seulement à redemander une fois l'attente finie
         en_route = envoi < self.reprise_a
         tentatives = request.meta.get("kit_attentes", 0)
+        signee = bool(request.meta.get("kit_signee"))
+        refus_max = min(self.refus_max, REFUS_SIGNEE) if signee else self.refus_max
         if not en_route:
             self.successifs += 1
             self.serie.add(request.url)
-            if (self.successifs > self.refus_max and len(self.serie) > 1 and tentatives >= 1) or self.cumul >= self.attente_totale:
+            if ((self.successifs > refus_max and len(self.serie) > 1 and (tentatives >= 1 or signee))
+                    or self.cumul >= self.attente_totale):
                 self.renonce = True
                 logger.warning("refus persistants (code %s, %d d'affilée, %d s d'attente en tout) : exploration "
                                "arrêtée, pages non obtenues à reprendre", response.status, self.successifs, self.cumul)
@@ -133,7 +142,7 @@ class AttenteRetryAfter:
                     with open(self.marque, "w", encoding="utf-8") as f:
                         f.write(f"{response.status} {request.url}\n")
                 return self.abandon(request, response)
-            if tentatives >= self.refus_max:
+            if tentatives >= refus_max:
                 logger.warning("page toujours refusée après %d attentes (code %s) : %s", tentatives, response.status, request.url)
                 return self.abandon(request, response)
         if not en_route:

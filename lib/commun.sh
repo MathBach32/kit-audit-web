@@ -10,6 +10,7 @@
 #   KIT_AUDIT_RESULTATS  racine des résultats (défaut : <kit>/resultats)
 #   KIT_AUDIT_DOSSIER    dossier d'audit imposé (sinon <résultats>/<domaine>/<AAAA-MM-JJ>)
 #   KIT_AUDIT_SECRETS    fichier des secrets (défaut : ~/.config/audit-kit/secrets.env)
+#   KIT_AUDIT_SIGNATURES fichier des signatures de robot (défaut : ~/.config/audit-kit/signatures.json), voir bin/signature
 #   CHROME_PATH          navigateur imposé (défaut : Google Chrome ou Chromium détecté par lib/kit.py)
 #   KIT_NAVIGATEUR_LIBRE 1 : CHROME_PATH accepté sans contrôle de version (Brave, Microsoft Edge…)
 #   NVM_DIR              dossier de nvm où chercher Node s'il manque au PATH (défaut : ~/.nvm)
@@ -232,6 +233,8 @@ slug() { "$PYTHON" -m kit slug "$1"; }
 # Si seule la page URL refuse alors que l'accueil répond, l'erreur est propre à la page (maintenance,
 # page trop lente, limitation par adresse) : une seule pause, sans ralentir l'audit sauf pour un 429
 # (le serveur demande de ralentir), puis la page est sautée (« page ») sans renoncer aux suivantes.
+# La requête d'essai ne porte pas la signature de robot (lib/signature.py), que le navigateur n'envoie pas non
+# plus, sauf si KIT_ACCES_SIGNE=1 (bin/liens : lychee, lui, la joint).
 attendre_acces() {
   local cible="${1:-$SITE_URL}" sortie raison attente pause pauses page_seule=""
   if [ -n "${_ACCES_PERDU:-}" ]; then "$PYTHON" -m kit acces "$cible" > /dev/null && return 0; return 1; fi

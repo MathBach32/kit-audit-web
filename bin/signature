@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 SIM32 (EURL SERVICES INFORMATIQUES MIELAN 32) <https://sim32.fr>
+# Sous licence EUPL v. 1.2 — dépôt d'origine : https://github.com/MathBach32/kit-audit-web
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Signature de robot (Web Bot Auth) reçue du propriétaire d'un site : l'enregistre sur ce poste, pour que
+# l'audit de ce site la joigne à ses requêtes et ne soit plus refusé par le limiteur de robots (Shopify).
+# Le propriétaire la crée dans l'administration de sa boutique (Boutique en ligne > Préférences > Crawler
+# access) et transmet trois valeurs : Signature-Input, Signature et Signature-Agent.
+#
+# Usage : bin/signature URL               coller le message reçu, en entier ; rien ne s'affiche
+#         bin/signature URL FICHIER       le lire dans un fichier texte (- : entrée standard)
+#         bin/signature --liste           signatures enregistrées : site et date de fin
+#         bin/signature --supprimer URL   oublier celle de ce site
+#
+# Les valeurs vont dans ~/.config/audit-kit/signatures.json (droits 600, hors du dépôt), jamais dans un
+# journal, un résultat ou une ligne de commande. Elles ne partent que vers le nom d'hôte exact de URL.
+. "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
+case "${1:-}" in
+  ""|-h|--help) aide; [ -n "${1:-}" ] || exit 2 ;;
+  --liste) exec "$PYTHON" -m signature liste ;;
+  --supprimer) [ $# -eq 2 ] || { aide >&2; exit 2; }; exec "$PYTHON" -m signature supprimer "$2" ;;
+  -*) echec "option inconnue : $1 (voir --help)" ;;
+  *) [ $# -le 2 ] || { aide >&2; exit 2; }; exec "$PYTHON" -m signature enregistrer "$@" ;;
+esac

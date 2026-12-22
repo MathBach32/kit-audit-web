@@ -276,7 +276,9 @@ class Synthese:
         refusees = trouvees - seo.get("pages_obtenues", trouvees)
         jamais = seo.get("pages_non_demandees", 0) if "pages_obtenues" in seo else 0
         n, connues, manquent = trouvees - refusees, trouvees + jamais, refusees + jamais
-        signature = (" Le site demande aux robots une signature (Web Bot Auth) : sans elle, son limiteur de robots "
+        signature = (" Le site demande aux robots une signature (Web Bot Auth) et a refusé celle que l'audit lui a présentée."
+                     if seo.get("signature_robots_refusee") else
+                     " Le site demande aux robots une signature (Web Bot Auth) : sans elle, son limiteur de robots "
                      "leur refuse ces pages." if seo.get("signature_robots_demandee") else "")
         if not n:
             texte = (f"Aucune page analysée : {refusees} page(s) refusée(s) au robot d'exploration ou sans réponse"
