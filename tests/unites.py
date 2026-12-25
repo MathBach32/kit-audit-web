@@ -801,7 +801,8 @@ def controle_signature_coupee_n_importe_ou():
 
 
 def controle_signature_inutilisable_refusee():
-    """Texte incomplet ou signature inutilisable : refus qui dit pourquoi, sans citer aucune valeur."""
+    """Texte incomplet ou signature inutilisable : refus qui dit pourquoi, sans citer aucune valeur. Refusé aussi, un nom de
+    domaine que Python et curl liraient différemment : la signature partirait vers un autre site."""
     v = fabriquer()
     cas = {
         "introuvable dans ce texte : Signature-Agent": message({**v, "Signature-Agent": ""}),
@@ -823,6 +824,17 @@ def controle_signature_inutilisable_refusee():
         except signature.Refus as e:
             if attendu not in str(e) or re.search(r"[A-Za-z0-9+/]{30}|expires=\d|plateforme", str(e)):
                 erreurs.append(f"attendu « {attendu} », reçu « {e} »")
+    with signatures() as d:
+        (d / "message.txt").write_text(message(v), encoding="utf-8")
+        refus = []
+        for site in ("straße.example", "http://www.STRAẞE.example/", "βόλος.example", "a\u200db.example", "xn--strae-oqa.example/straße"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    signature.enregistrer(site, str(d / "message.txt"))
+                except signature.Refus as e:
+                    refus.append("xn--" in str(e))
+        if refus != [True] * 4 or list(signature.lire()) != ["xn--strae-oqa.example"]:
+            erreurs.append(f"noms ambigus : {refus}, enregistrée pour {list(signature.lire())}")
     return erreurs
 
 
@@ -1025,21 +1037,29 @@ def site_en_https(reponse):
 def controle_entetes_signature_par_hote():
     """bin/entetes, sur un site en https dont un seul nom d'hôte est signé : la réponse de l'autre, avec www., est dite inconnue. La
     signature ne part ni en clair, ni vers un autre port, ni vers l'hôte que curl lirait autrement que le kit dans une
-    adresse piégée ou accentuée."""
+    adresse piégée ou accentuée. Elle n'est ni sur la ligne de commande de curl, ni dans les fichiers relevés, même si le
+    site la recopie dans sa réponse ; un ~/.curlrc n'y change rien."""
     erreurs, v = [], fabriquer()
+    echappee = entetes_releve.urllib.parse.quote(v["Signature"], safe="")
 
     def reponse(protocole, hote, chemin, requete):
         if protocole == "http":
             return 301, {"Location": f"https://{hote}{chemin}"}, b""
         if not requete.headers.get("Signature"):
             return 403, {"cf-mitigated": "challenge"}, b""
-        return (302, {"Location": pieges[int(chemin[7:])]}, b"") if chemin.startswith("/piege/") else (200, {"X-Frame-Options": "DENY"}, b"")
+        if chemin.startswith("/piege/"):
+            return 302, {"Location": pieges[int(chemin[7:])]}, b""
+        if chemin == "/echo":
+            return 302, {"Location": f"https://autre.example/?{v['Signature']}&{echappee}"}, b""
+        return 200, {"X-Frame-Options": "DENY", "X-Recu": v["Signature-Input"]}, v["Signature"].encode()
 
     pieges = [p.replace("SIGNE", "exemple.example").replace("AUTRE", "autre.example") for p in (
         "https://SIGNE\\@AUTRE/", "https://AUTRE\\@SIGNE/", "https://SIGNE%2F@AUTRE/", "https://AUTRE#@SIGNE/", "https://AUTRE?@SIGNE/", "https://SIGNE@AUTRE/",
         "https://AUTRE%2F@SIGNE/", "https://SIGNE\t@AUTRE/", "https://AUTRE\t@SIGNE/", "//AUTRE/", "https://SIGNE:8443/", "https://SIGNE.AUTRE/", "https://SIGNE./",
         "http://SIGNE/", "https:AUTRE/", "https://SIGNE/é b", "ftp://SIGNE/", "file:///etc/hostname")]
-    with site_en_https(reponse) as recus, tempfile.TemporaryDirectory() as t, signatures(exemple_example=v, strasse_example=v, **{"xn--caf-dma_example": v}):
+    with site_en_https(reponse) as recus, tempfile.TemporaryDirectory() as t, signatures(exemple_example=v, strasse_example=v, **{"xn--caf-dma_example": v}), \
+            unittest.mock.patch.dict(os.environ, CURL_HOME=t), unittest.mock.patch.object(subprocess, "run", wraps=subprocess.run) as lances:
+        Path(t, ".curlrc").write_text(f'location\ntrace-ascii = "{t}/trace"\n', encoding="utf-8")
         d = _dossier(t, "audit", "entetes")
         entetes_releve.relever(d, "https://exemple.example/", *entetes_releve.adresses("https://exemple.example/"))
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1053,6 +1073,13 @@ def controle_entetes_signature_par_hote():
         if any("Protocol" not in f.erreur or f.entetes for f in finales[-2:]) or finales[-3].url != "https://exemple.example/%E9%20b" \
                 or ("https", "exemple.example", "/%E9%20b", True) not in recus:
             erreurs.append(f"autres protocoles ou adresse accentuée : {finales[-3:]}")
+        echo = entetes_releve.demander("https://exemple.example/echo")[-1].url
+        if echo != "https://autre.example/?[signature]&[signature]" or (d / "robots.txt").read_text(encoding="utf-8") != "[signature]":
+            erreurs.append(f"signature recopiée par le site : {echo}")
+        visibles = [f"{f.name} : {f.read_text(encoding='utf-8')}" for f in d.iterdir()] + [f"commande : {' '.join(a.args[0])}" for a in lances.call_args_list]
+        trouvees = [x.partition(" : ")[0] for x in visibles if any(secret in x for secret in (*v.values(), echappee))]
+        if trouvees or len(visibles) < 40 or Path(t, "trace").exists():
+            erreurs.append(f"signature visible : {trouvees}, ou ~/.curlrc suivi")
         if any(signee != (protocole == "https" and hote == "exemple.example") for protocole, hote, _, signee in recus) \
                 or len({hote for _, hote, *_ in recus}) < 4:   # l'autre site et ses sous-domaines ont bien été demandés
             erreurs.append(f"signature : {sorted({(p, h, s) for p, h, _, s in recus})}")

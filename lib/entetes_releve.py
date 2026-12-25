@@ -49,6 +49,14 @@ def a_demander(url):
     return urllib.parse.quote(url, safe=string.punctuation), signature
 
 
+def sans_signature(reponse, signature):
+    """Un site peut recopier dans sa réponse ce qu'il a reçu (page de débogage) : la signature n'y est ni gardée, ni suivie."""
+    for valeur in signature.values():
+        for forme in (valeur, urllib.parse.quote(valeur, safe="")):
+            reponse = reponse.replace(forme.encode(), b"[signature]")
+    return reponse
+
+
 def demander(url, corps=os.devnull, options=()):
     """Réponses à une adresse, redirections suivies : la dernière est celle de la page. corps : fichier où écrire son contenu."""
     time.sleep(float(os.environ.get("KIT_ALLURE_ENTETES_PAUSE") or 0))   # allure de l'audit
@@ -59,7 +67,9 @@ def demander(url, corps=os.devnull, options=()):
         adresse, signature = a_demander(url)
         r = subprocess.run([*CURL, *options, "-o", corps, adresse], capture_output=True,
                            input="".join(f"{n}: {v}\n" for n, v in signature.items()).encode())
-        entetes, _, fin = r.stdout.rpartition(b"\n")
+        if signature and os.path.isfile(corps):
+            Path(corps).write_bytes(sans_signature(Path(corps).read_bytes(), signature))
+        entetes, _, fin = sans_signature(r.stdout, signature).rpartition(b"\n")
         code, _, suivante = fin.partition(b" ")
         complets = code != b"000" and re.search(rb"\n\r?\n\Z", entetes)   # jusqu'à la ligne vide qui les finit
         erreur = "" if complets else (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["en-têtes coupés en route"])[0]
