@@ -23,10 +23,9 @@ jamais et ne les écrit ni dans un journal, ni dans un résultat, ni sur une lig
 
 Elles ne partent que vers l'hôte exact pour lequel elles sont enregistrées, en https (http : vers le poste lui-même
 seulement, pour les tests). Sont signés l'exploration (SignatureRobot, middleware de Scrapy), les requêtes Python du
-kit (Signataire, pour urllib : inventaire, sitemaps, en-têtes) et lychee ; ne le sont pas les outils fondés sur Chrome
-et PageSpeed Insights. Limites de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre
-site, et ne distingue pas les ports d'un même hôte (les liens en http, eux, sont réécrits en https avant l'envoi : voir
-lychee()).
+kit (Signataire, pour urllib), celles de curl pour bin/entetes (lib/entetes_releve.py) et lychee ; ne le sont pas les
+outils fondés sur Chrome et PageSpeed Insights. Limites de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre site, et ne
+distingue pas les ports d'un même hôte (les liens en http, eux, sont réécrits en https avant l'envoi : voir lychee()).
 """
 import base64
 import functools
@@ -285,13 +284,10 @@ class SignatureRobot:
 
 class Signataire(urllib.request.BaseHandler):
     """Pour urllib : signature posée juste avant l'envoi, redirections comprises (en-têtes « non redirigés » : urllib
-    ne les recopie pas vers la destination, qui n'est signée que si son hôte l'est). Un nom d'hôte accentué part sous sa
-    forme ASCII : urllib l'écrirait tel quel dans l'en-tête Host."""
-    handler_order = 400   # avant HTTPHandler (500), qui pose l'en-tête Host
+    ne les recopie pas vers la destination, qui n'est signée que si son hôte l'est)."""
+    handler_order = 900
 
     def http_request(self, requete):
-        if requete.host and not requete.host.isascii():
-            requete.host = nom_ascii(requete.host)
         for nom, valeur in pour(requete.full_url).items():
             requete.add_unredirected_header(nom, valeur)
         return requete

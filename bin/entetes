@@ -13,7 +13,7 @@
 . "$(dirname "$(readlink -f "$0")")/../lib/commun.sh"
 OPTIONS="--voisins"
 lire_arguments "$@"
-exiger dig; exiger openssl
+exiger curl; exiger dig; exiger openssl
 preparer_sortie entetes
 H="$SITE_DOMAINE"                  # nom d'hôte audité
 D="${H#www.}"                      # domaine sans www

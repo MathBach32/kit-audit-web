@@ -500,18 +500,19 @@ class Synthese:
         rangees = [[k, pastille("vert" if v["present"] else "orange", "présent" if v["present"] else "absent"), v["role"]]
                    for k, v in sec.items()]
         variantes = [[u, v.get("code", "–"), v.get("redirections", "–"),
-                      "page de vérification pour les robots : réponse du site inconnue" if v.get("verification")
+                      f"{v['refus']} : réponse du site inconnue" if v.get("refus")
                       else chemin_court(v["finale"]) if "finale" in v and
                       urllib.parse.urlsplit(v["finale"]).netloc == urllib.parse.urlsplit(u).netloc else v.get("finale", "–")]
                      for u, v in r["variantes"].items()]
         c, dom, dns = r["certificat"], r["domaine"], r["dns"]
         en_clair = [v for u, v in r["variantes"].items() if u.startswith("http://") and not v.get("finale", "").startswith("https://")]
-        http_ok = all(v.get("verification") for v in en_clair)   # page de vérification : rien n'est su de la réponse du site
+        http_ok = all(v.get("refus") for v in en_clair)   # refus ou page de vérification : rien n'est su de la réponse du site
+        non_verifie = f"non vérifié : {en_clair[0]['refus']}" if en_clair and http_ok else ""
         fiche = [
             ["Certificat", f"{c['emetteur']} ; expire le {date_fr(c['expire_le'])} ({c['jours_restants']} jours)" if c["expire_le"] else "non lu"],
             ["Protocoles TLS", ", ".join(f"{k.replace('tls1_', 'TLS 1.')} {v}" for k, v in r["tls"].items())],
             ["Passage automatique en HTTPS", "NON : une variante http:// n'aboutit pas en https://" if not http_ok
-             else "non vérifié : page de vérification pour les robots" if en_clair else "oui"],
+             else non_verifie or "oui"],
             ["Nom de domaine", f"{dom['bureau_enregistrement'] or '?'} ; créé le {date_fr(dom['cree_le'])} ; expire le {date_fr(dom['expire_le'])}"
              + (f" ({dom['jours_restants']} jours)" if "jours_restants" in dom else "")],
             ["Serveurs de noms", ", ".join(dns["ns"]) or "–"],
@@ -529,9 +530,10 @@ class Synthese:
                    + "<h3>Variantes d'adresse et adresses sensibles</h3>" + tableau(["Adresse testée", "#Code", "#Redir.", "Aboutit à"], variantes))
         jours = [x for x in (c.get("jours_restants"), dom.get("jours_restants")) if x is not None]
         couleur = "rouge" if not http_ok or (jours and min(jours) < 15) else "orange" if len(absents) >= 3 or (jours and min(jours) < 45) else (
-            "gris" if non_obtenu else "vert")
+            "gris" if non_obtenu or non_verifie else "vert")
         self.voyant("Sécurité et domaine", couleur, ("En-têtes de sécurité non relevés" if non_obtenu else
                                                      f"{len(absents)} en-tête(s) de sécurité absent(s) sur {len(sec)}")
+                    + (" ; passage automatique en HTTPS non vérifié" if non_verifie else "")
                     + f" ; certificat valable {c['jours_restants']} jours ; domaine jusqu'au {date_fr(dom['expire_le'])}.")
         if sec:
             self.chiffre(f"{len(sec) - len(absents)}/{len(sec)}", "en-têtes de sécurité présents")

@@ -8,7 +8,7 @@
 # signature. Vérifie que :
 #   1. bin/signature garde la signature d'un message reçu, droits 600, sans en afficher les valeurs ;
 #   2. l'audit obtient alors toutes les pages : en-têtes, exploration, inventaire et liens sont signés ;
-#   3. aucune valeur de la signature n'apparaît dans les résultats, les journaux ou la ligne de commande de lychee ;
+#   3. aucune valeur de la signature n'apparaît dans les résultats, les journaux ou les commandes de lychee et de curl ;
 #   4. une signature refusée par le site arrête vite l'exploration et a sa propre cause dans le diagnostic ;
 #   5. une signature expirée, ou enregistrée pour un autre nom d'hôte, n'est pas envoyée, et l'audit le dit ;
 #   6. l'essai d'accès qui précède une mesure par le navigateur n'est pas signé, sauf demande (KIT_ACCES_SIGNE).
@@ -75,14 +75,17 @@ valable() {
   grep -q "enregistrée pour $HOTE, valable jusqu'au" "$D/enregistrer.log" && [ "$(stat -c %a "$KIT_AUDIT_SIGNATURES")" = 600 ] \
     && ok "bin/signature : message entier accepté, fichier en droits 600" || ko "bin/signature : $D/enregistrer.log"
   ! grep -qFf "$D/secrets.txt" "$D/enregistrer.log" && ok "bin/signature : aucune valeur affichée" || ko "bin/signature : valeur affichée"
-  # faux lychee : note sa ligne de commande et son environnement, puis lance le vrai
-  cat > "$D/faux-lychee" <<FIN
+  # faux lychee et faux curl : notent leur ligne de commande et leur environnement, puis lancent le vrai
+  mkdir "$D/faux"
+  local c; for c in lychee curl; do
+    cat > "$D/faux/$c" <<FIN
 #!/usr/bin/env bash
-{ printf '%s\n' "\$@"; env; } >> "$D/lychee-recu.txt"
-exec "$(PATH="$HOME/.local/bin:$PATH" command -v lychee)" "\$@"
+{ printf '%s\n' "\$@"; env; } >> "$D/$c-recu.txt"
+exec "$(PATH="$HOME/.local/bin:$PATH" command -v "$c")" "\$@"
 FIN
-  chmod +x "$D/faux-lychee"
-  KIT_LYCHEE="$D/faux-lychee" auditer entetes,seo,inventaire,liens
+  done
+  chmod +x "$D/faux/"*
+  PATH="$D/faux:$PATH" KIT_LYCHEE="$D/faux/lychee" auditer entetes,seo,inventaire,liens
   grep -q "signature de robot jointe aux requêtes vers $HOTE (valable jusqu'au" "$D/tout.log" && ok "audit signé : annoncé au journal" \
     || ko "audit signé : non annoncé ($D/tout.log)"
   local bilan; bilan="$("$PYTHON" -c 'import json, sys; o = json.load(open(sys.argv[1]))["outils"]; print(*[o[n]["etat"] for n in ("entetes", "seo", "inventaire", "liens")])' "$A/bilan.json" 2> /dev/null)"
@@ -95,9 +98,10 @@ autres = sorted({l[2] for l in lignes if l[3] != "valable"})
 ok = len(lignes) > 60 and not autres
 print(f"{'OK' if ok else 'ÉCHEC':<10} audit signé : {len(lignes)} requêtes, dont sans signature valable : {', '.join(autres[:5]) or 'aucune'}")
 PY
-  local trouve; trouve="$(grep -rlFf "$D/secrets.txt" "$D/audit" "$D/tout.log" "$D/lychee-recu.txt" | head -n 5)"
-  [ -z "$trouve" ] && grep -q "^/dev/fd/" "$D/lychee-recu.txt" && ok "aucune valeur de la signature dans les résultats, les journaux ni la commande de lychee" \
-    || ko "valeur de la signature retrouvée (${trouve:-aucun fichier}), ou configuration de lychee non passée par un tube"
+  local trouve; trouve="$(grep -rlFf "$D/secrets.txt" "$D/audit" "$D/tout.log" "$D/lychee-recu.txt" "$D/curl-recu.txt" | head -n 5)"
+  [ -z "$trouve" ] && grep -q "^/dev/fd/" "$D/lychee-recu.txt" && grep -qx "${URL}.env" "$D/curl-recu.txt" \
+    && ok "aucune valeur de la signature dans les résultats, les journaux ni les commandes de lychee et de curl" \
+    || ko "valeur de la signature retrouvée (${trouve:-aucun fichier}), configuration de lychee non passée par un tube, ou curl non observé"
   local non oui
   non="$("$PYTHON" -m kit acces "${URL}contact.html" | head -n 1)"; oui="$(KIT_ACCES_SIGNE=1 "$PYTHON" -m kit acces "${URL}contact.html")"
   [ "$non" = "code 429 : trop de requêtes" ] && [ "$oui" = ok ] && ok "essai d'accès : non signé, sauf pour bin/liens" || ko "essai d'accès : « $non », signé « $oui »"

@@ -138,7 +138,7 @@ d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max
 
 | Commande | Outil | Ce qu'elle produit |
 |---|---|---|
-| `entetes` | Python, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
+| `entetes` | curl, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
 | `seo` | advertools 0.18 | exploration du site (liens, redirections, pages du sitemap qu'aucun lien n'atteint), une quarantaine de contrôles SEO et le balisage sémantique de chaque page |
 | `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images telles que les pages les demandent, vidéos YouTube |
 | `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots et les adresses d'envoi de formulaire sont listés à part, « à vérifier dans un navigateur » |

@@ -11,8 +11,8 @@ import re
 import sys
 from pathlib import Path
 
-from entetes_releve import SANS_REPONSE, VERIFICATION
-from kit import CODES_REFUS, page_de_verification
+from entetes_releve import SANS_REPONSE, SIGNEE, VERIFICATION, page_de_verification
+from kit import CODES_REFUS
 
 SECURITE = {  # en-tête → rôle, en langage courant
     "strict-transport-security": "impose HTTPS au navigateur (HSTS)",
@@ -43,13 +43,15 @@ def non_obtenu(texte, statut, entetes):
     """Pourquoi la page d'accueil n'a pas été obtenue, redirections suivies ; "" si elle l'a été. Les en-têtes d'un
     refus, d'une erreur ou d'une page de vérification ne disent rien de ceux du site."""
     code = int((re.search(r" (\d{3})\b", statut) or [0, 0])[1])
-    derniere = next((l for l in reversed(texte.splitlines()) if l.strip()), SANS_REPONSE)
-    if not code or derniere.startswith(SANS_REPONSE):   # y compris après une redirection, dont il reste les en-têtes
-        return derniere
-    if page_de_verification(entetes):
+    note = next((l for l in reversed(texte.splitlines()) if l.strip()), SANS_REPONSE)   # dernière ligne du relevé
+    if not code or note.startswith(SANS_REPONSE):   # y compris après une redirection, dont il reste les en-têtes
+        return note
+    if page_de_verification(texte):
         return f"code {code} : page de vérification pour les robots"
     if 200 <= code < 300:
         return ""
+    if code == 429 and "web-bot-auth" in entetes.get("accept-signature", "").lower():
+        return f"code 429 : {CODES_REFUS[429]}" + (" malgré la signature de robot envoyée" if note == SIGNEE else ", signature de robot demandée")
     return f"code {code}" + (f" : {CODES_REFUS[code]}" if code in CODES_REFUS else "")
 
 
@@ -82,12 +84,19 @@ def principal(dossier, url):
 
     # Redirections : chaque variante doit aboutir en HTTPS sur l'adresse canonique
     variantes = {}
-    for bloc in lire("redirections.txt").split("== ")[1:]:
+    for bloc in re.split(r"^== ", lire("redirections.txt"), flags=re.M)[1:]:
         lignes = bloc.strip().splitlines()
         m = re.match(r"(\d{3}) (\d+) redirection\(s\) -> (\S+)", lignes[1]) if len(lignes) > 1 else None
-        variante = variantes[lignes[0].strip()] = {"code": m.group(1) if m else "000"}
-        if variante["code"] != "000" and variante["code"][0] != "3":   # sinon n'aboutit pas : https injoignable, boucle de redirections…
-            variante.update(redirections=int(m.group(2)), finale=m.group(3), verification=lignes[1].endswith(VERIFICATION))
+        if not m:
+            variantes[lignes[0].strip()] = {"code": "000"}
+            continue
+        code = m.group(1)
+        variante = variantes[lignes[0].strip()] = {"code": code, "redirections": int(m.group(2))}
+        if code != "000" and code[0] != "3":   # sinon n'aboutit pas : https injoignable, boucle de redirections…
+            variante["finale"] = m.group(3)
+        refus = "page de vérification pour les robots" if lignes[1].endswith(VERIFICATION) else CODES_REFUS.get(int(code))
+        if refus:   # réponse de la protection du site : la sienne reste inconnue
+            variante["refus"] = refus
     resume["variantes"] = variantes
 
     cert = lire("certificat.txt")

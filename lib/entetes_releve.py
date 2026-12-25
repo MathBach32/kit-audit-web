@@ -6,64 +6,72 @@
   python3 -m entetes_releve DOSSIER URL  → entetes_accueil.txt, redirections.txt et fichiers_publics.txt, lus par
                                            lib/entetes_resume.py, et les fichiers publics trouvés (robots.txt…)
 
-Elles passent par kit.recuperer : la signature de robot enregistrée pour le site (lib/signature.py) y est jointe, et
-l'hôte revérifié à chaque redirection (curl -L la recopierait vers l'hôte suivant, même un autre site). Des adresses
-sensibles (/.env, /.git/HEAD…), seul le code est gardé : leur contenu n'est ni lu ni enregistré.
+curl est lancé une fois par redirection : curl -L recopierait vers l'hôte suivant la signature de robot enregistrée pour le
+site (lib/signature.py), qui n'est jointe ici qu'aux requêtes vers l'hôte signé. Elle passe par l'entrée standard de curl,
+jamais par sa ligne de commande. Des adresses sensibles (/.env, /.git/HEAD…), seul le code est gardé : leur contenu n'est ni
+affiché ni enregistré, et curl (8.4 ou suivant) cesse de le recevoir après 64 Ko.
 """
+import collections
 import os
 import random
+import re
+import string
+import subprocess
 import sys
 import time
 import urllib.parse
-import urllib.request
-from email.errors import MissingHeaderBodySeparatorDefect
-from http.client import responses
 from pathlib import Path
 
-from kit import domaine, page_de_verification, recuperer
-from signature import LOCAUX, Signataire
+from kit import UA, domaine
+from signature import LOCAUX, autorite, pour
 
 SENSIBLES = ("wp-admin/", "wp-login.php", "xmlrpc.php", "feed/", ".git/HEAD", ".env")
 PUBLICS = ("robots.txt", ".well-known/security.txt", "sitemap.xml")
+# -q : sans le ~/.curlrc du poste, qui pourrait ajouter -L ou une trace des en-têtes envoyés
+CURL = ("curl", "-q", "-sS", "--globoff", "--proto", "=http,https", "--max-time", "30", "-A", UA,
+        "-H", "@-", "-D", "-", "-w", "\n%{http_code} %{redirect_url}")
+SAUTS_MAX = 20   # redirections suivies, comme Chrome et Firefox
+
+# Notes du relevé, relues par entetes_resume
 VERIFICATION = " (page de vérification)"   # à la fin d'une ligne : réponse de la protection anti-robots, pas du site
-SANS_REPONSE = "aucune réponse"
-OCTETS_MAX, DUREE_MAX = 5_000_000, 30   # par fichier public ; le délai d'urllib ne borne que chaque attente du réseau
+SANS_REPONSE, SIGNEE = "aucune réponse", "requête signée"   # à la fin de entetes_accueil.txt
+
+Reponse = collections.namedtuple("Reponse", "code url entetes signee erreur")
 
 
-class Suivi(urllib.request.HTTPRedirectHandler):
-    """Redirections suivies par urllib, notées au passage : [(code, en-têtes, adresse suivante)]."""
-
-    def __init__(self):
-        self.sauts = []
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        suite = super().redirect_request(req, fp, code, msg, headers, newurl)
-        self.sauts.append((code, headers, newurl))
-        fp.close()   # sinon urllib lit tout le corps de la redirection avant de la suivre
-        return suite
+def a_demander(url):
+    """(adresse à donner à curl, signature à y joindre). curl et Python ne lisent pas toujours le même hôte dans une adresse
+    (« exemple.fr\\@autre.example », noms accentués) : celle d'une requête signée est refaite avec l'hôte signé."""
+    signature = pour(url)
+    if signature:
+        p = urllib.parse.urlsplit(url)
+        url = urllib.parse.urlunsplit((p.scheme, autorite(url), p.path or "/", p.query, ""))
+    return urllib.parse.quote(url, safe=string.punctuation), signature
 
 
-def demander(url, lecture=lambda reponse: b""):
-    """(code, redirections suivies, adresse finale, corps, en-têtes) ; code 0 et message d'erreur dans corps sans réponse.
-    Le corps d'une réponse n'est lu que par lecture ; par défaut, il ne l'est pas."""
+def demander(url, corps=os.devnull, options=()):
+    """Réponses à une adresse, redirections suivies : la dernière est celle de la page. corps : fichier où écrire son contenu."""
     time.sleep(float(os.environ.get("KIT_ALLURE_ENTETES_PAUSE") or 0))   # allure de l'audit
-    suivi = Suivi()
-    code, _, corps, entetes = recuperer(url, lecture=lecture, ouvrir=urllib.request.build_opener(Signataire(), suivi))
-    return code, suivi.sauts, suivi.sauts[-1][2] if suivi.sauts else url, corps, entetes
+    reponses = []
+    while url and len(reponses) <= SAUTS_MAX:
+        if corps != os.devnull:
+            Path(corps).unlink(missing_ok=True)   # contenu de la redirection précédente
+        adresse, signature = a_demander(url)
+        r = subprocess.run([*CURL, *options, "-o", corps, adresse], capture_output=True,
+                           input="".join(f"{n}: {v}\n" for n, v in signature.items()).encode())
+        entetes, _, fin = r.stdout.rpartition(b"\n")
+        code, _, suivante = fin.partition(b" ")
+        complets = code != b"000" and re.search(rb"\n\r?\n\Z", entetes)   # jusqu'à la ligne vide qui les finit
+        erreur = "" if complets else (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["en-têtes coupés en route"])[0]
+        reponses.append(Reponse(code.decode(), url, entetes, bool(signature), erreur))
+        url = urllib.parse.quote(suivante, safe=string.punctuation)
+    return reponses
 
 
-def entetes_mal_formes(reponse):
-    """Pour la page d'accueil : http.client s'arrête sans le dire à une ligne mal formée, et les en-têtes suivants
-    passeraient pour absents. Vide si tout a été lu."""
-    coupes = any(isinstance(d, MissingHeaderBodySeparatorDefect) for d in reponse.headers.defects)
-    return "en-têtes mal formés, lus en partie seulement".encode() if coupes else b""
-
-
-def fichier_public(reponse):
-    corps, fin = b"", time.monotonic() + DUREE_MAX
-    while len(corps) < OCTETS_MAX and time.monotonic() < fin and (morceau := reponse.read1(65536)):
-        corps += morceau
-    return corps
+def page_de_verification(entetes):
+    """Vrai pour la page de vérification de Cloudflare (code 403, en-tête « cf-mitigated: challenge »), servie aux robots
+    inconnus à la place de celle du site : elle ne dit rien de lui."""
+    return bool(re.search(r"^cf-mitigated:\s*challenge\s*$", entetes, re.I | re.M))
 
 
 def adresses(url):
@@ -75,38 +83,29 @@ def adresses(url):
                     *(f"{racine}/{c}" for c in (f"page-inexistante-kit-audit-{random.randrange(100000)}/", *SENSIBLES))]
 
 
-def bloc(code, entetes):
-    lignes = [f"HTTP/1.1 {code} {responses.get(code, '')}".rstrip(), *(f"{n}: {v}" for n, v in entetes.items())]
-    return "\n".join(lignes) + "\n\n"
-
-
-def marque(entetes):
-    return VERIFICATION if page_de_verification(entetes) else ""
-
-
 def relever(dossier, url, racine, a_tester):
     d = Path(dossier)
-    code, sauts, _, erreur, entetes = demander(url, lecture=entetes_mal_formes)
-    if code and not erreur:
-        fin = bloc(code, entetes)
-    else:
-        raison = " ".join(erreur.decode("utf-8", "replace").split()) or "erreur sans message"
-        fin = f"{SANS_REPONSE}{' lisible' if code else ''} : {raison}\n"
-    (d / "entetes_accueil.txt").write_text("".join(bloc(c, h) for c, h, _ in sauts) + fin, encoding="utf-8")
+    marque = lambda r: VERIFICATION if page_de_verification(r.entetes.decode("utf-8", "replace")) else ""
+
+    reponses = demander(url)
+    fin = reponses[-1]
+    note = f"{SANS_REPONSE}{'' if fin.code == '000' else ' lisible'} : {fin.erreur}" if fin.erreur else SIGNEE if fin.signee else ""
+    (d / "entetes_accueil.txt").write_bytes(b"".join(r.entetes for r in reponses) + f"{note}\n".encode())
 
     lignes = []
     for u in a_tester:
-        code, sauts, finale, _, entetes = demander(u)
-        lignes += [f"== {u}", f"{code:03d} {len(sauts)} redirection(s) -> {finale}{marque(entetes)}",
-                   *(f"{c} -> {suivante}" for c, _, suivante in sauts)]
+        *sauts, fin = demander(u, options=("--max-filesize", "65536") if u.endswith(SENSIBLES) else ())
+        lignes += [f"== {u}", f"{fin.code} {len(sauts)} redirection(s) -> {fin.url}{marque(fin)}",
+                   *(f"{r.code} -> {suivante.url}" for r, suivante in zip(sauts, [*sauts[1:], fin]))]
     (d / "redirections.txt").write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
     lignes = []
     for nom in PUBLICS:
-        code, _, _, corps, entetes = demander(f"{racine}/{nom}", lecture=fichier_public)
-        if code == 200:
-            (d / nom.replace("/", "_")).write_bytes(corps)
-        lignes.append(f"{code:03d} {nom}{marque(entetes)}")
+        fichier = d / nom.replace("/", "_")
+        fin = demander(f"{racine}/{nom}", corps=str(fichier))[-1]
+        if fin.code != "200":   # le corps d'une erreur n'est pas le fichier
+            fichier.unlink(missing_ok=True)
+        lignes.append(f"{fin.code} {nom}{marque(fin)}")
     (d / "fichiers_publics.txt").write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
