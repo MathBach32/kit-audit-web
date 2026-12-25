@@ -26,7 +26,7 @@ DIVULGATION = ("server", "x-powered-by", "x-generator", "x-aspnet-version")
 
 
 def dernier_bloc_entetes(texte):
-    """Dernier bloc d'en-têtes (après les redirections suivies par curl -L)."""
+    """Dernier bloc d'en-têtes, redirections suivies."""
     blocs = [b for b in re.split(r"\r?\n\r?\n", texte) if b.strip().upper().startswith("HTTP/")]
     entetes = {}
     if not blocs:
@@ -85,8 +85,9 @@ def principal(dossier, url):
     for bloc in lire("redirections.txt").split("== ")[1:]:
         lignes = bloc.strip().splitlines()
         m = re.match(r"(\d{3}) (\d+) redirection\(s\) -> (\S+)", lignes[1]) if len(lignes) > 1 else None
-        variantes[lignes[0].strip()] = {"code": m.group(1), "redirections": int(m.group(2)), "finale": m.group(3),
-                                        "verification": lignes[1].endswith(VERIFICATION)} if m else {"code": "000"}
+        variante = variantes[lignes[0].strip()] = {"code": m.group(1) if m else "000"}
+        if variante["code"] != "000" and variante["code"][0] != "3":   # sinon n'aboutit pas : https injoignable, boucle de redirections…
+            variante.update(redirections=int(m.group(2)), finale=m.group(3), verification=lignes[1].endswith(VERIFICATION))
     resume["variantes"] = variantes
 
     cert = lire("certificat.txt")

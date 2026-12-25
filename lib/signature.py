@@ -285,10 +285,13 @@ class SignatureRobot:
 
 class Signataire(urllib.request.BaseHandler):
     """Pour urllib : signature posée juste avant l'envoi, redirections comprises (en-têtes « non redirigés » : urllib
-    ne les recopie pas vers la destination, qui n'est signée que si son hôte l'est)."""
-    handler_order = 900
+    ne les recopie pas vers la destination, qui n'est signée que si son hôte l'est). Un nom d'hôte accentué part sous sa
+    forme ASCII : urllib l'écrirait tel quel dans l'en-tête Host."""
+    handler_order = 400   # avant HTTPHandler (500), qui pose l'en-tête Host
 
     def http_request(self, requete):
+        if requete.host and not requete.host.isascii():
+            requete.host = nom_ascii(requete.host)
         for nom, valeur in pour(requete.full_url).items():
             requete.add_unredirected_header(nom, valeur)
         return requete

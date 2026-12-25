@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ import threading
 import time
 import tomllib
 import types
+import unittest.mock
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parents[1]
@@ -903,7 +905,7 @@ def controle_entetes_du_site():
         if not requete.headers.get("Signature"):
             return 403, {"CF-Mitigated": "challenge", "X-Powered-By": "protection"}, b"<title>Verification</title>"
         return {"/": (200, {"X-Content-Type-Options": "nosniff", "X-Powered-By": "essai"}, b"accueil"), "/.env": (200, {}, secret()),
-                "/.git/HEAD": (302, {"Location": "/perdue"}, b""), "/feed/": (301, {"Location": f"http://localhost:{tiers}/flux"}, b""),
+                "/.git/HEAD": (302, {"Location": "/perdue"}, secret()), "/feed/": (301, {"Location": f"http://localhost:{tiers}/flux"}, b""),
                 "/robots.txt": (200, {}, b"User-agent: *")}.get(chemin, (404, {}, b"introuvable"))
 
     with serveur(lambda c, _: (200, {}, b"tiers")) as (tiers, recus_tiers), serveur(reponse) as (site, recus), tempfile.TemporaryDirectory() as t:
@@ -942,7 +944,7 @@ def controle_entetes_du_site():
             erreurs.append(f"signature : site {recus}, tiers {recus_tiers}")
         gardes = [f.name for f in d.iterdir() if b"CLE_SECRETE" in f.read_bytes()]
         if gardes or not 0 < len(partis) < 500:
-            erreurs.append(f"contenu sensible : gardé dans {gardes}, {len(partis)} morceaux sur 1000 partis")
+            erreurs.append(f"contenu sensible : gardé dans {gardes}, {len(partis)} morceaux partis (1000 par adresse lue en entier)")
         if etat["etat"] != "reussi" or voyant[1] != "orange" or "5 en-tête(s) de sécurité absent(s) sur 6" not in voyant[3]:
             erreurs.append(f"signé : {etat}, {voyant}")
 
@@ -953,7 +955,7 @@ def controle_entetes_du_site():
         if set(r["fichiers_publics"].values()) != {"403, page de vérification"} or (d / "robots.txt").exists():
             erreurs.append(f"vérification, fichiers publics : {r['fichiers_publics']}")
         if etat["etat"] != "incomplet" or raison not in etat["manquants"][0] or raison not in dit or "absent" in voyant[3] + dit \
-                or voyant[1] != "gris" or "Non relevés" not in contenu:
+                or voyant[1] != "gris" or "Non relevés" not in contenu or "non relevées" not in contenu:
             erreurs.append(f"vérification : {etat}, {voyant}, {dit}")
         cause = diagnostic.causes_probables(d.parent, "entetes", 0, etat["manquants"])[0]
         if cause["id"] != "verification" or cause["passagere"]:
@@ -963,6 +965,13 @@ def controle_entetes_du_site():
             voyant, contenu = rapport(d, {"http://exemple.example/": clair})
             if voyant[1] != attendu or texte not in contenu or ("réponse du site inconnue" in contenu) != verification:
                 erreurs.append(f"adresse http, vérification {verification} : {voyant}")
+        for ligne in ("000 1 redirection(s) -> https://exemple.example/", "301 9 redirection(s) -> https://exemple.example/"):
+            (d / "redirections.txt").write_text(f"== http://exemple.example/\n{ligne}\n", encoding="utf-8")   # https injoignable, boucle
+            with contextlib.redirect_stdout(io.StringIO()):
+                entetes_resume.principal(d, url)
+            voyant, contenu = rapport(d, json.loads((d / "resume.json").read_text(encoding="utf-8"))["variantes"])
+            if voyant[1] != "rouge" or "NON : une variante" not in contenu:
+                erreurs.append(f"adresse http qui n'aboutit pas ({ligne}) : {voyant}")
         for texte, attendu in {
                 "HTTP/1.1 429 Too Many Requests\n\n": "code 429 : trop de requêtes", "HTTP/2 500\n\n": "code 500", "": "aucune réponse",
                 "HTTP/1.1 302 Found\nLocation: /\n\n": "code 302", "HTTP/1.1 301 Moved\nLocation: /\n\nHTTP/1.1 200 OK\n\n": "",
@@ -970,6 +979,33 @@ def controle_entetes_du_site():
             obtenu = entetes_resume.non_obtenu(texte, *entetes_resume.dernier_bloc_entetes(texte))
             if obtenu != attendu:
                 erreurs.append(f"{texte!r} : {obtenu!r} au lieu de {attendu!r}")
+    return erreurs
+
+
+def controle_entetes_reponses_inhabituelles():
+    """bin/entetes : un en-tête mal formé, où http.client s'arrête, ne fait pas passer les suivants pour absents ; un nom d'hôte
+    accentué part sous sa forme ASCII, redirections comprises."""
+    erreurs, hotes = [], []
+
+    def reponse(chemin, requete):
+        hotes.append(requete.headers["Host"].partition(":")[0])
+        return (302, {"Location": "/suite"}, b"") if chemin == "/" and "xn--" in hotes[-1] else (200, {"X-Mal forme": "a", "X-Frame-Options": "DENY"}, b"")
+
+    locale = lambda hote, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+    with serveur(reponse) as (site, _), tempfile.TemporaryDirectory() as t, unittest.mock.patch("socket.getaddrinfo", locale), \
+            unittest.mock.patch("urllib.request.getproxies", dict):   # noms d'essai demandés à ce serveur, sans mandataire
+        d = _dossier(t, "audit", "entetes")
+        entetes_releve.relever(d, f"http://127.0.0.1:{site}/", f"http://127.0.0.1:{site}", [])
+        with contextlib.redirect_stdout(io.StringIO()):
+            entetes_resume.principal(d, f"http://127.0.0.1:{site}/")
+        r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
+        if r["accueil_non_obtenu"] != "aucune réponse lisible : en-têtes mal formés, lus en partie seulement" or r["securite"]:
+            erreurs.append(f"en-tête mal formé : {r['accueil_non_obtenu']!r}, {r['securite']}")
+        for nom, attendu in {"café.example": "xn--caf-dma.example", "cœur.example": "xn--cur-fya.example"}.items():
+            hotes.clear()
+            code, sauts, *_ = entetes_releve.demander(f"http://{nom}:{site}/")
+            if (code, len(sauts), hotes) != (200, 1, [attendu] * 2):
+                erreurs.append(f"{nom} : code {code}, {len(sauts)} redirection(s), hôtes demandés {hotes}")
     return erreurs
 
 

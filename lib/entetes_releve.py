@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from email.errors import MissingHeaderBodySeparatorDefect
 from http.client import responses
 from pathlib import Path
 
@@ -26,6 +27,7 @@ SENSIBLES = ("wp-admin/", "wp-login.php", "xmlrpc.php", "feed/", ".git/HEAD", ".
 PUBLICS = ("robots.txt", ".well-known/security.txt", "sitemap.xml")
 VERIFICATION = " (page de vérification)"   # à la fin d'une ligne : réponse de la protection anti-robots, pas du site
 SANS_REPONSE = "aucune réponse"
+OCTETS_MAX, DUREE_MAX = 5_000_000, 30   # par fichier public ; le délai d'urllib ne borne que chaque attente du réseau
 
 
 class Suivi(urllib.request.HTTPRedirectHandler):
@@ -37,6 +39,7 @@ class Suivi(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         suite = super().redirect_request(req, fp, code, msg, headers, newurl)
         self.sauts.append((code, headers, newurl))
+        fp.close()   # sinon urllib lit tout le corps de la redirection avant de la suivre
         return suite
 
 
@@ -47,6 +50,20 @@ def demander(url, lecture=lambda reponse: b""):
     suivi = Suivi()
     code, _, corps, entetes = recuperer(url, lecture=lecture, ouvrir=urllib.request.build_opener(Signataire(), suivi))
     return code, suivi.sauts, suivi.sauts[-1][2] if suivi.sauts else url, corps, entetes
+
+
+def entetes_mal_formes(reponse):
+    """Pour la page d'accueil : http.client s'arrête sans le dire à une ligne mal formée, et les en-têtes suivants
+    passeraient pour absents. Vide si tout a été lu."""
+    coupes = any(isinstance(d, MissingHeaderBodySeparatorDefect) for d in reponse.headers.defects)
+    return "en-têtes mal formés, lus en partie seulement".encode() if coupes else b""
+
+
+def fichier_public(reponse):
+    corps, fin = b"", time.monotonic() + DUREE_MAX
+    while len(corps) < OCTETS_MAX and time.monotonic() < fin and (morceau := reponse.read1(65536)):
+        corps += morceau
+    return corps
 
 
 def adresses(url):
@@ -69,8 +86,12 @@ def marque(entetes):
 
 def relever(dossier, url, racine, a_tester):
     d = Path(dossier)
-    code, sauts, _, corps, entetes = demander(url)
-    fin = bloc(code, entetes) if code else f"{SANS_REPONSE} : {' '.join(corps.decode('utf-8', 'replace').split())}\n"
+    code, sauts, _, erreur, entetes = demander(url, lecture=entetes_mal_formes)
+    if code and not erreur:
+        fin = bloc(code, entetes)
+    else:
+        raison = " ".join(erreur.decode("utf-8", "replace").split()) or "erreur sans message"
+        fin = f"{SANS_REPONSE}{' lisible' if code else ''} : {raison}\n"
     (d / "entetes_accueil.txt").write_text("".join(bloc(c, h) for c, h, _ in sauts) + fin, encoding="utf-8")
 
     lignes = []
@@ -82,7 +103,7 @@ def relever(dossier, url, racine, a_tester):
 
     lignes = []
     for nom in PUBLICS:
-        code, _, _, corps, entetes = demander(f"{racine}/{nom}", lecture=lambda r: r.read(5_000_000))
+        code, _, _, corps, entetes = demander(f"{racine}/{nom}", lecture=fichier_public)
         if code == 200:
             (d / nom.replace("/", "_")).write_bytes(corps)
         lignes.append(f"{code:03d} {nom}{marque(entetes)}")
