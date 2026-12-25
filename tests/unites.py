@@ -1094,19 +1094,27 @@ def controle_entetes_signature_par_hote():
 
 def controle_entetes_reponses_inhabituelles():
     """bin/entetes : réponse provisoire 103, en-tête mal formé, espace après l'adresse d'une redirection, plus de cent en-têtes, valeur
-    accentuée : la page d'accueil est lue comme par un navigateur. Des en-têtes coupés en route ne passent pas pour absents."""
+    accentuée, en-tête envoyé après le contenu : la page d'accueil est lue comme par un navigateur. Des en-têtes coupés en
+    route ne passent pas pour absents, ni un fichier public coupé pour entier."""
     erreurs = []
 
     def reponse(chemin, requete):
         if chemin == "/boucle":
             return 302, {"Location": "/boucle"}, b""
         if chemin == "/coupee":
+            requete.wfile.write(b"HTTP/1.1 103 Early Hints\r\n\r\n")
             requete.end_headers = requete.flush_headers   # sans la ligne vide qui les finit
+            return 200, {"X-Frame-Options": "DENY"}, b""
         if chemin == "/":
             requete.wfile.write(b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n")
             return 302, {"X-Mal forme": "a", "Location": "/suite/ "}, b"x" * 200_000
-        return (200, {**{f"X-{n}": "a" for n in range(150)}, "X-Powered-By": "Société Ångstrom".encode().decode("latin-1"), "X-Frame-Options": "DENY"},
-                b"") if chemin in ("/suite/", "/coupee") else (404, {}, b"")
+        if chemin == "/robots.txt":
+            return 200, {"Content-Length": "100"}, b"User-agent"
+        if chemin != "/suite/":
+            return 404, {}, b""
+        requete.protocol_version = "HTTP/1.1"
+        return 200, {**{f"X-{n}": "a" for n in range(150)}, "X-Powered-By": "Société Ångstrom".encode().decode("latin-1"), "X-Frame-Options": "DENY",
+                     "Content-Length": None, "Transfer-Encoding": "chunked"}, b"2\r\nok\r\n0\r\nX-Fin: a\r\n\r\n"
 
     with serveur(reponse) as (site, _), tempfile.TemporaryDirectory() as t:
         for chemin, raison in {"": "", "coupee": "aucune réponse lisible : en-têtes coupés en route"}.items():
@@ -1116,8 +1124,11 @@ def controle_entetes_reponses_inhabituelles():
                 entetes_resume.principal(d, f"http://127.0.0.1:{site}/{chemin}")
             r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
             obtenu = r["accueil_non_obtenu"], r["divulgation"].get("x-powered-by"), [n for n, x in r["securite"].items() if x["present"]]
-            if obtenu != ((raison, None, []) if raison else ("", "Société Ångstrom", ["x-frame-options"])):
+            if obtenu != ((raison, None, []) if raison else ("", "Société Ångstrom", ["x-frame-options"])) \
+                    or (b"X-Fin: a" in (d / "entetes_accueil.txt").read_bytes()) == bool(raison):
                 erreurs.append(f"/{chemin} : {obtenu}")
+            if (d / "robots.txt").exists() or r["fichiers_publics"]["robots.txt"] != "200":
+                erreurs.append(f"robots.txt coupé en route : {r['fichiers_publics']}")
         boucle = [r.code for r in entetes_releve.demander(f"http://127.0.0.1:{site}/boucle")]
         if boucle != ["302"] * 21:
             erreurs.append(f"boucle de redirections : {boucle}")

@@ -62,16 +62,17 @@ def demander(url, corps=os.devnull, options=()):
     time.sleep(float(os.environ.get("KIT_ALLURE_ENTETES_PAUSE") or 0))   # allure de l'audit
     reponses = []
     while url and len(reponses) <= SAUTS_MAX:
-        if corps != os.devnull:
-            Path(corps).unlink(missing_ok=True)   # contenu de la redirection précédente
         adresse, signature = a_demander(url)
         r = subprocess.run([*CURL, *options, "-o", corps, adresse], capture_output=True,
                            input="".join(f"{n}: {v}\n" for n, v in signature.items()).encode())
-        if signature and os.path.isfile(corps):
-            Path(corps).write_bytes(sans_signature(Path(corps).read_bytes(), signature))
         entetes, _, fin = sans_signature(r.stdout, signature).rpartition(b"\n")
         code, _, suivante = fin.partition(b" ")
-        complets = code != b"000" and re.search(rb"\n\r?\n\Z", entetes)   # jusqu'à la ligne vide qui les finit
+        if r.returncode and corps != os.devnull:
+            Path(corps).unlink(missing_ok=True)   # contenu coupé en route
+        elif signature and os.path.isfile(corps):
+            Path(corps).write_bytes(sans_signature(Path(corps).read_bytes(), signature))
+        # une ligne vide finit les en-têtes ; d'autres peuvent encore suivre le contenu (« trailers »)
+        complets = code != b"000" and re.search(rb"\n\r?\n", re.split(rb"^HTTP/", entetes, flags=re.M)[-1])
         erreur = "" if complets else (r.stderr.decode("utf-8", "replace").strip().splitlines() or ["en-têtes coupés en route"])[0]
         reponses.append(Reponse(code.decode(), url, entetes, bool(signature), erreur))
         url = urllib.parse.quote(suivante, safe=string.punctuation)
