@@ -11,6 +11,9 @@ import re
 import sys
 from pathlib import Path
 
+from entetes_releve import SANS_REPONSE, VERIFICATION
+from kit import CODES_REFUS, page_de_verification
+
 SECURITE = {  # en-tête → rôle, en langage courant
     "strict-transport-security": "impose HTTPS au navigateur (HSTS)",
     "content-security-policy": "limite les scripts et contenus autorisés (CSP)",
@@ -36,6 +39,20 @@ def dernier_bloc_entetes(texte):
     return lignes[0].strip(), entetes
 
 
+def non_obtenu(texte, statut, entetes):
+    """Pourquoi la page d'accueil n'a pas été obtenue, redirections suivies ; "" si elle l'a été. Les en-têtes d'un
+    refus, d'une erreur ou d'une page de vérification ne disent rien de ceux du site."""
+    code = int((re.search(r" (\d{3})\b", statut) or [0, 0])[1])
+    derniere = next((l for l in reversed(texte.splitlines()) if l.strip()), SANS_REPONSE)
+    if not code or derniere.startswith(SANS_REPONSE):   # y compris après une redirection, dont il reste les en-têtes
+        return derniere
+    if page_de_verification(entetes):
+        return f"code {code} : page de vérification pour les robots"
+    if 200 <= code < 300:
+        return ""
+    return f"code {code}" + (f" : {CODES_REFUS[code]}" if code in CODES_REFUS else "")
+
+
 def dns(texte):
     sections, cle = {}, None
     for l in texte.splitlines():
@@ -58,16 +75,18 @@ def principal(dossier, url):
     d = Path(dossier)
     lire = lambda n: (d / n).read_text(encoding="utf-8", errors="replace") if (d / n).exists() else ""
     statut, h = dernier_bloc_entetes(lire("entetes_accueil.txt"))
-    resume = {"url": url, "statut_accueil": statut}
-    resume["securite"] = {k: {"present": k in h, "valeur": h.get(k, ""), "role": r} for k, r in SECURITE.items()}
-    resume["divulgation"] = {k: h[k] for k in DIVULGATION if k in h}
+    raison = non_obtenu(lire("entetes_accueil.txt"), statut, h)
+    resume = {"url": url, "statut_accueil": statut, "accueil_non_obtenu": raison}
+    resume["securite"] = {} if raison else {k: {"present": k in h, "valeur": h.get(k, ""), "role": r} for k, r in SECURITE.items()}
+    resume["divulgation"] = {} if raison else {k: h[k] for k in DIVULGATION if k in h}
 
     # Redirections : chaque variante doit aboutir en HTTPS sur l'adresse canonique
     variantes = {}
     for bloc in lire("redirections.txt").split("== ")[1:]:
         lignes = bloc.strip().splitlines()
         m = re.match(r"(\d{3}) (\d+) redirection\(s\) -> (\S+)", lignes[1]) if len(lignes) > 1 else None
-        variantes[lignes[0].strip()] = {"code": m.group(1), "redirections": int(m.group(2)), "finale": m.group(3)} if m else {"code": "000"}
+        variantes[lignes[0].strip()] = {"code": m.group(1), "redirections": int(m.group(2)), "finale": m.group(3),
+                                        "verification": lignes[1].endswith(VERIFICATION)} if m else {"code": "000"}
     resume["variantes"] = variantes
 
     cert = lire("certificat.txt")
@@ -111,13 +130,14 @@ def principal(dossier, url):
     fichiers = {}
     for l in lire("fichiers_publics.txt").splitlines():
         code, _, nom = l.partition(" ")
-        fichiers[nom] = code
+        fichiers[nom.removesuffix(VERIFICATION)] = f"{code}, page de vérification" if nom.endswith(VERIFICATION) else code
     resume["fichiers_publics"] = fichiers
     resume["sitemaps"] = [l for l in lire("sitemaps.txt").splitlines() if l.strip()]
 
     (d / "resume.json").write_text(json.dumps(resume, ensure_ascii=False, indent=1), encoding="utf-8")
     absents = [k for k, v in resume["securite"].items() if not v["present"]]
-    print(f"accueil : {statut} ; en-têtes de sécurité absents : {', '.join(absents) or 'aucun'}")
+    print(f"attention : page d'accueil non obtenue ({raison}) : en-têtes de sécurité non relevés" if raison else
+          f"accueil : {statut} ; en-têtes de sécurité absents : {', '.join(absents) or 'aucun'}")
     print(f"certificat : expire le {resume['certificat']['expire_le']} ; domaine : expire le {resume['domaine']['expire_le'] or '?'}")
     return 0
 

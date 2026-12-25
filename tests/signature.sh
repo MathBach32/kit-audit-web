@@ -7,7 +7,7 @@
 # tout sauf l'accueil (429, comme le limiteur de robots de Shopify), à moins que la requête porte la bonne
 # signature. Vérifie que :
 #   1. bin/signature garde la signature d'un message reçu, droits 600, sans en afficher les valeurs ;
-#   2. l'audit obtient alors toutes les pages : exploration, inventaire et liens sont signés ;
+#   2. l'audit obtient alors toutes les pages : en-têtes, exploration, inventaire et liens sont signés ;
 #   3. aucune valeur de la signature n'apparaît dans les résultats, les journaux ou la ligne de commande de lychee ;
 #   4. une signature refusée par le site arrête vite l'exploration et a sa propre cause dans le diagnostic ;
 #   5. une signature expirée, ou enregistrée pour un autre nom d'hôte, n'est pas envoyée, et l'audit le dit ;
@@ -82,12 +82,12 @@ valable() {
 exec "$(PATH="$HOME/.local/bin:$PATH" command -v lychee)" "\$@"
 FIN
   chmod +x "$D/faux-lychee"
-  KIT_LYCHEE="$D/faux-lychee" auditer seo,inventaire,liens
+  KIT_LYCHEE="$D/faux-lychee" auditer entetes,seo,inventaire,liens
   grep -q "signature de robot jointe aux requêtes vers $HOTE (valable jusqu'au" "$D/tout.log" && ok "audit signé : annoncé au journal" \
     || ko "audit signé : non annoncé ($D/tout.log)"
-  local bilan; bilan="$("$PYTHON" -c 'import json, sys; o = json.load(open(sys.argv[1]))["outils"]; print(*[o[n]["etat"] for n in ("seo", "inventaire", "liens")])' "$A/bilan.json" 2> /dev/null)"
-  [ "$bilan" = "reussi reussi reussi" ] && [ "$(resume signature_robots_envoyee)" = True ] && [ -z "$(resume signature_robots_demandee)" ] \
-    && ok "audit signé : $(resume pages_html) pages obtenues ; seo, inventaire et liens complets" || ko "audit signé : « $bilan » ($D/tout.log)"
+  local bilan; bilan="$("$PYTHON" -c 'import json, sys; o = json.load(open(sys.argv[1]))["outils"]; print(*[o[n]["etat"] for n in ("entetes", "seo", "inventaire", "liens")])' "$A/bilan.json" 2> /dev/null)"
+  [ "$bilan" = "reussi reussi reussi reussi" ] && [ "$(resume signature_robots_envoyee)" = True ] && [ -z "$(resume signature_robots_demandee)" ] \
+    && ok "audit signé : $(resume pages_html) pages obtenues ; entetes, seo, inventaire et liens complets" || ko "audit signé : « $bilan » ($D/tout.log)"
   "$PYTHON" - "$D/signees.tsv" <<'PY'
 import sys
 lignes = [l.rstrip("\n").split("\t") for l in open(sys.argv[1], encoding="utf-8")]

@@ -34,6 +34,10 @@ os.environ["PATH"] = f"{RACINE}/.venv/bin:{Path.home()}/.local/bin:{os.environ['
 os.environ["PYTHONPATH"] = str(RACINE / "lib")   # pour Scrapy et les programmes lancés par les contrôles
 
 import a11y_resume  # noqa: E402
+import bilan  # noqa: E402
+import diagnostic  # noqa: E402
+import entetes_releve  # noqa: E402
+import entetes_resume  # noqa: E402
 import inventaire  # noqa: E402
 import kit  # noqa: E402
 import liens_resume  # noqa: E402
@@ -878,6 +882,94 @@ def controle_signature_envoyee_au_seul_hote_signe():
                 duree = time.monotonic() - debut
                 if q.returncode or {len(e) for _, e in recus} != {3} or {len(e) for _, e in recus_tiers} != {0} or duree < 0.7:
                     erreurs.append(f"lychee : code {q.returncode}, site {recus}, tiers {recus_tiers}, {duree:.1f} s, {q.stderr[:200]}")
+    return erreurs
+
+
+def controle_entetes_du_site():
+    """bin/entetes : signature jointe au seul hôte signé, redirections comptées, contenu des adresses sensibles ni lu ni gardé. Sans
+    signature, la page de vérification du site n'est prise ni pour la page d'accueil ni pour une de ses réponses."""
+    erreurs, partis, v = [], [], fabriquer()
+    racine, a_tester = entetes_releve.adresses("https://www.exemple.example/")
+    attendues = [f"{p}://{h}exemple.example/" for p in ("http", "https") for h in ("", "www.")]
+    if racine != "https://www.exemple.example" or a_tester[:4] != attendues or not all(u.startswith(racine + "/") for u in a_tester[4:]):
+        erreurs.append(f"adresses : {racine}, {a_tester}")
+
+    def secret():   # 64 Mo : un client qui lit tout les reçoit tous
+        for _ in range(1000):
+            partis.append(1)
+            yield b"CLE_SECRETE=".ljust(65536, b"x")
+
+    def reponse(chemin, requete):
+        if not requete.headers.get("Signature"):
+            return 403, {"CF-Mitigated": "challenge", "X-Powered-By": "protection"}, b"<title>Verification</title>"
+        return {"/": (200, {"X-Content-Type-Options": "nosniff", "X-Powered-By": "essai"}, b"accueil"), "/.env": (200, {}, secret()),
+                "/.git/HEAD": (302, {"Location": "/perdue"}, b""), "/feed/": (301, {"Location": f"http://localhost:{tiers}/flux"}, b""),
+                "/robots.txt": (200, {}, b"User-agent: *")}.get(chemin, (404, {}, b"introuvable"))
+
+    with serveur(lambda c, _: (200, {}, b"tiers")) as (tiers, recus_tiers), serveur(reponse) as (site, recus), tempfile.TemporaryDirectory() as t:
+        url = f"http://127.0.0.1:{site}/"
+        racine, a_tester = entetes_releve.adresses(url)
+
+        def releve(nom):   # (résumé, bilan de l'outil, voyant, contenu de la synthèse, dossier)
+            d = _dossier(t, nom, "entetes")
+            entetes_releve.relever(d, url, racine, [u for u in a_tester if u.startswith(racine)])   # sans les variantes : pas d'autre nom ici
+            with contextlib.redirect_stdout(io.StringIO()) as dit:
+                entetes_resume.principal(d, url)
+            r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
+            r["variantes"] = {u.removeprefix(racine): (x["code"], x["redirections"], x["verification"]) for u, x in r["variantes"].items()}
+            etat = bilan.bilan(d.parent)["outils"]["entetes"]
+            return r, etat, *rapport(d, {}), dit.getvalue(), d
+
+        def rapport(d, variantes):   # le site d'essai n'a pas de https : ses variantes sont données ici
+            r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
+            (d / "resume.json").write_text(json.dumps({**r, "variantes": variantes}), encoding="utf-8")
+            s = synthese.Synthese(d.parent)
+            s.securite()
+            return s.voyants[-1], str(s.sections)
+
+        with signatures(**{f"127_0_0_1__{site}": v}):
+            r, etat, voyant, contenu, dit, d = releve("signe")
+        codes = {c: x for c, x in r["variantes"].items() if not c.startswith("/page-inexistante")}
+        if codes != {**{c: ("404", 0, False) for c in ("/wp-admin/", "/wp-login.php", "/xmlrpc.php")}, "/feed/": ("200", 1, False),
+                     "/.git/HEAD": ("404", 1, False), "/.env": ("200", 0, False)}:
+            erreurs.append(f"codes : {codes}")
+        if r["accueil_non_obtenu"] or [n for n, x in r["securite"].items() if x["present"]] != ["x-content-type-options"] \
+                or r["divulgation"].get("x-powered-by") != "essai":
+            erreurs.append(f"accueil : {r['accueil_non_obtenu']}, {r['securite']}, {r['divulgation']}")
+        if r["fichiers_publics"] != {"robots.txt": "200", ".well-known/security.txt": "404", "sitemap.xml": "404"} or (d / "sitemap.xml").exists():
+            erreurs.append(f"fichiers publics : {r['fichiers_publics']}")
+        if {len(e) for _, e in recus} != {3} or recus_tiers != [("/flux", [])]:
+            erreurs.append(f"signature : site {recus}, tiers {recus_tiers}")
+        gardes = [f.name for f in d.iterdir() if b"CLE_SECRETE" in f.read_bytes()]
+        if gardes or not 0 < len(partis) < 500:
+            erreurs.append(f"contenu sensible : gardé dans {gardes}, {len(partis)} morceaux sur 1000 partis")
+        if etat["etat"] != "reussi" or voyant[1] != "orange" or "5 en-tête(s) de sécurité absent(s) sur 6" not in voyant[3]:
+            erreurs.append(f"signé : {etat}, {voyant}")
+
+        r, etat, voyant, contenu, dit, d = releve("sans")
+        raison = "code 403 : page de vérification pour les robots"
+        if r["accueil_non_obtenu"] != raison or r["securite"] or r["divulgation"] or {x[::2] for x in r["variantes"].values()} != {("403", True)}:
+            erreurs.append(f"vérification : {r['accueil_non_obtenu']}, {r['securite']}, {r['variantes']}")
+        if set(r["fichiers_publics"].values()) != {"403, page de vérification"} or (d / "robots.txt").exists():
+            erreurs.append(f"vérification, fichiers publics : {r['fichiers_publics']}")
+        if etat["etat"] != "incomplet" or raison not in etat["manquants"][0] or raison not in dit or "absent" in voyant[3] + dit \
+                or voyant[1] != "gris" or "Non relevés" not in contenu:
+            erreurs.append(f"vérification : {etat}, {voyant}, {dit}")
+        cause = diagnostic.causes_probables(d.parent, "entetes", 0, etat["manquants"])[0]
+        if cause["id"] != "verification" or cause["passagere"]:
+            erreurs.append(f"vérification, cause : {cause}")
+        for verification, attendu, texte in ((False, "rouge", "NON : une variante"), (True, "gris", "non vérifié : page de vérification")):
+            clair = {"code": "403", "redirections": 0, "finale": "http://exemple.example/", "verification": verification}
+            voyant, contenu = rapport(d, {"http://exemple.example/": clair})
+            if voyant[1] != attendu or texte not in contenu or ("réponse du site inconnue" in contenu) != verification:
+                erreurs.append(f"adresse http, vérification {verification} : {voyant}")
+        for texte, attendu in {
+                "HTTP/1.1 429 Too Many Requests\n\n": "code 429 : trop de requêtes", "HTTP/2 500\n\n": "code 500", "": "aucune réponse",
+                "HTTP/1.1 302 Found\nLocation: /\n\n": "code 302", "HTTP/1.1 301 Moved\nLocation: /\n\nHTTP/1.1 200 OK\n\n": "",
+                "HTTP/1.1 301 Moved\nLocation: /\n\naucune réponse : délai\n": "aucune réponse : délai"}.items():
+            obtenu = entetes_resume.non_obtenu(texte, *entetes_resume.dernier_bloc_entetes(texte))
+            if obtenu != attendu:
+                erreurs.append(f"{texte!r} : {obtenu!r} au lieu de {attendu!r}")
     return erreurs
 
 

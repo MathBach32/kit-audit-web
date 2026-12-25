@@ -120,17 +120,17 @@ def echapper(url):
     return hote + urllib.parse.quote(url[len(hote):], safe=string.punctuation)
 
 
-def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=None):
+def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=None, ouvrir=None):
     """Renvoie (statut, url_finale, corps, en-têtes). Statut 0 si aucune réponse, ou si l'adresse n'est pas valable. signer :
     joindre la signature de robot enregistrée pour cet hôte, s'il y en a une (lib/signature.py). lecture : fonction qui lit
     la réponse ouverte à la place du corps entier, et dont le résultat le remplace (delai borne chaque attente du réseau, pas
-    l'ensemble)."""
+    l'ensemble). ouvrir : ouvreur d'urllib employé à la place de celui du kit ; c'est alors lui qui signe, ou non."""
     from signature import ouvreur   # import tardif : signature se sert lui-même de ce module
     h = {"User-Agent": UA, "Accept-Language": "fr,en;q=0.8"}
     h.update(entetes or {})
     try:
         req = urllib.request.Request(echapper(url), method=methode, headers=h)
-        with (ouvreur() if signer else urllib.request.build_opener()).open(req, timeout=delai) as r:
+        with (ouvrir or (ouvreur() if signer else urllib.request.build_opener())).open(req, timeout=delai) as r:
             corps = lecture(r) if lecture else r.read() if methode == "GET" else b""
             return r.status, r.geturl(), corps, dict(r.headers)
     except urllib.error.HTTPError as e:
@@ -142,6 +142,12 @@ def recuperer(url, methode="GET", delai=30, entetes=None, signer=True, lecture=N
 # Réponses d'un hébergeur qui bloque un temps les visiteurs trop actifs (o2switch « Tiger Protect »,
 # pare-feu applicatifs…) : trop de requêtes (429) ou service indisponible (503)
 CODES_REFUS = {429: "trop de requêtes", 503: "service indisponible"}
+
+
+def page_de_verification(entetes):
+    """Vrai si la réponse est la page de vérification de Cloudflare (code 403, en-tête « cf-mitigated: challenge »), servie
+    aux robots inconnus à la place de celle du site : elle ne dit rien de lui."""
+    return any(n.lower() == "cf-mitigated" and v.strip().lower() == "challenge" for n, v in (entetes or {}).items())
 
 
 def attente_demandee(entetes, maxi=900):

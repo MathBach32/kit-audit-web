@@ -17,24 +17,9 @@ exiger dig; exiger openssl
 preparer_sortie entetes
 H="$SITE_DOMAINE"                  # nom d'hôte audité
 D="${H#www.}"                      # domaine sans www
-ACC="https://$H/"
-# requêtes espacées selon l'allure de l'audit (KIT_ALLURE_ENTETES_PAUSE, lib/kit.py)
-CURL=(curl_poli -sS --max-time 30 -A "$KIT_UA")
-curl_poli() { [ "${KIT_ALLURE_ENTETES_PAUSE:-0}" = 0 ] || sleep "$KIT_ALLURE_ENTETES_PAUSE"; curl "$@"; }
 
-# En-têtes de la page d'accueil (après redirections)
-"${CURL[@]}" -L -D - -o /dev/null "$SITE_URL" > "$SORTIE/entetes_accueil.txt" 2>&1
-
-# Chaînes de redirection des variantes d'adresse et réponses de quelques adresses sensibles
-{
-  for u in "http://$D/" "http://www.$D/" "https://$D/" "https://www.$D/" "http://$H/" \
-           "https://$H/page-inexistante-kit-audit-$RANDOM/" "https://$H/wp-admin/" "https://$H/wp-login.php" \
-           "https://$H/xmlrpc.php" "https://$H/feed/" "https://$H/.git/HEAD" "https://$H/.env"; do
-    echo "== $u"
-    "${CURL[@]}" -o /dev/null -L -w '%{http_code} %{num_redirects} redirection(s) -> %{url_effective}\n' "$u" 2>&1
-    "${CURL[@]}" -I "$u" 2>/dev/null | grep -iE '^(HTTP|location)' | tr -d '\r'
-  done
-} > "$SORTIE/redirections.txt"
+# Page d'accueil, variantes d'adresse, adresses sensibles et fichiers publics (signature de robot comprise, s'il y en a une)
+"$PYTHON" -m entetes_releve "$SORTIE" "$SITE_URL" || echec "relevé des en-têtes impossible"
 
 # Certificat TLS et protocoles acceptés
 echo | openssl s_client -connect "$H:443" -servername "$H" 2>/dev/null \
@@ -58,7 +43,7 @@ echo | openssl s_client -connect "$H:443" -servername "$H" 2>/dev/null \
 } > "$SORTIE/dns.txt"
 
 # RDAP : bureau d'enregistrement, dates, statuts
-"${CURL[@]}" -L "https://rdap.org/domain/$D" > "$SORTIE/rdap.json" 2>/dev/null
+curl -sS --max-time 30 -A "$KIT_UA" -L "https://rdap.org/domain/$D" > "$SORTIE/rdap.json" 2>/dev/null
 
 # Domaines voisins : résolution seulement
 if [ -n "${OPTS[--voisins]:-}" ]; then
@@ -67,10 +52,7 @@ if [ -n "${OPTS[--voisins]:-}" ]; then
   done > "$SORTIE/domaines_voisins.txt"
 fi
 
-# Fichiers publics
-for f in robots.txt .well-known/security.txt sitemap.xml; do
-  "${CURL[@]}" -L -o "$SORTIE/$(echo "$f" | tr '/' '_')" -w "%{http_code} $f\n" "https://$H/$f" 2>/dev/null
-done > "$SORTIE/fichiers_publics.txt"
+# Sitemaps du site
 "$PYTHON" -m sitemap sources "$SITE_URL" > "$SORTIE/sitemaps.txt" 2>/dev/null
 
 "$PYTHON" -m entetes_resume "$SORTIE" "$SITE_URL"

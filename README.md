@@ -138,7 +138,7 @@ d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max
 
 | Commande | Outil | Ce qu'elle produit |
 |---|---|---|
-| `entetes` | curl, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
+| `entetes` | Python, openssl, dig, RDAP | en-têtes de sécurité, redirections, certificat, DNS (SPF, DMARC, DNSSEC, CAA), domaine |
 | `seo` | advertools 0.18 | exploration du site (liens, redirections, pages du sitemap qu'aucun lien n'atteint), une quarantaine de contrôles SEO et le balisage sémantique de chaque page |
 | `inventaire` | Python | contenus (API WordPress si disponible), métadonnées, liens, poids des images telles que les pages les demandent, vidéos YouTube |
 | `liens` | lychee 0.24.2 | liens cassés ; les services anti-robots et les adresses d'envoi de formulaire sont listés à part, « à vérifier dans un navigateur » |
@@ -148,7 +148,7 @@ d'audit imposé), et selon les commandes `--pages FICHIER` (liste d'URL), `--max
 | `unlighthouse` | Unlighthouse 0.19.1 | Lighthouse sur toutes les pages, rapport consultable |
 | `captures` | navigateur sans interface | captures ordinateur (1366 px) et mobile (390 px) des pages types |
 | `synthese` | Python + navigateur | `synthese/synthese.html` et `synthese.pdf`, dont le balisage page par page et l'ergonomie sur téléphone |
-| `signature` | Python | rien dans l'audit : garde sur le poste la signature de robot d'un site, que `seo`, `inventaire` et `liens` joignent à leurs requêtes |
+| `signature` | Python | rien dans l'audit : garde sur le poste la signature de robot d'un site, que `entetes`, `seo`, `inventaire` et `liens` joignent à leurs requêtes |
 
 Les pages types sont l'accueil, les quatre pages les moins profondes du sitemap et une page
 profonde (un article, en général). Les commandes qui parcourent tout le site réutilisent la liste
@@ -190,15 +190,15 @@ plusieurs heures pour un site d'une centaine de pages.
 
 **Signature de robot.** Certaines plateformes limitent les robots inconnus à n'importe quelle
 allure : Shopify leur répond 429 en demandant une signature (*Web Bot Auth*, en-tête
-`Accept-Signature`). Le propriétaire de la boutique peut en créer une pour l'audit (Boutique en
-ligne > Préférences > *Crawler access*) : trois valeurs, `Signature-Input`, `Signature` et
-`Signature-Agent`, valables de 15 à 90 jours pour un seul nom d'hôte (`exemple.fr` et
-`www.exemple.fr` en demandent deux). Lancer `bin/signature exemple.fr` et coller le message reçu, en
+`Accept-Signature`), ou leur sert une page de vérification à la place de la vraie (403). Le
+propriétaire de la boutique peut en créer une pour l'audit (Boutique en ligne > Préférences >
+*Crawler access*) : trois valeurs, `Signature-Input`, `Signature` et `Signature-Agent`, valables de
+15 à 90 jours pour un seul nom d'hôte (`exemple.fr` et `www.exemple.fr` en demandent deux). Lancer `bin/signature exemple.fr` et coller le message reçu, en
 entier : la commande y trouve les trois valeurs et refuse une signature incomplète ou expirée ; pour
 Shopify, elle en contrôle aussi l'authenticité avec la clé publique de la plateforme, sans rien
-demander au site, et dit si elle n'a pas pu le faire. L'exploration, l'inventaire et la vérification des
-liens la joignent ensuite à leurs requêtes vers cet hôte, et le journal de l'audit le dit, ou dit
-pourquoi elle ne part pas (expirée, créée pour un autre nom). Si le site en redemande une malgré celle
+demander au site, et dit si elle n'a pas pu le faire. Le relevé des en-têtes, l'exploration, l'inventaire
+et la vérification des liens la joignent ensuite à leurs requêtes vers cet hôte, et le journal de l'audit
+le dit, ou dit pourquoi elle ne part pas (expirée, créée pour un autre nom). Si le site en redemande une malgré celle
 envoyée, il ne la reconnaît sans doute pas : l'exploration renonce après deux attentes et le diagnostic
 le signale. De rares refus parmi beaucoup de pages obtenues ne suffisent pas à le conclure. Les valeurs
 ne paraissent ni à l'écran, ni dans les résultats, ni dans les journaux, ni dans la liste des processus.
@@ -371,14 +371,19 @@ sous-dossier.
   erreur (404 d'une page supprimée, 500) interrompt lychee, qui passe alors page par page ; cette
   page, sans liens à vérifier, est notée dans `liens/journal.txt` et ne rend pas le relevé incomplet.
   Une page qui répond normalement mais dont le relevé a échoué reste, elle, à reprendre.
+- Page de vérification servie aux robots (Cloudflare, Shopify : code 403, en-tête `cf-mitigated`) :
+  `bin/entetes` ne la prend pas pour la page d'accueil. Les en-têtes de sécurité sont alors « non
+  relevés », jamais « absents », et le relevé reste à reprendre. Une signature de robot ne vaut que pour
+  un nom d'hôte exact : la réponse de l'autre variante, avec ou sans `www.`, reste inconnue, et la
+  synthèse le dit.
 - Signature de robot : les outils fondés sur Chrome (accessibilité, Lighthouse, Unlighthouse,
-  captures), `curl` (`bin/entetes`) et PageSpeed Insights ne l'envoient pas ; un site qui la
-  demanderait aussi à un vrai navigateur leur resterait fermé. lychee garde les en-têtes d'un hôte en
+  captures) et PageSpeed Insights ne l'envoient pas ; un site qui la demanderait aussi à un vrai
+  navigateur leur resterait fermé. lychee garde les en-têtes d'un hôte en
   suivant une redirection : si une adresse du site renvoie vers un autre site, celui-ci reçoit la
   signature, qui lui permettrait de passer le même limiteur jusqu'à sa date de fin. Il les joint aussi à
   tous les ports de cet hôte ; un lien en `http://` vers un hôte signé est vérifié en `https://`, pour que
-  la signature ne parte pas en clair. L'exploration et l'inventaire, eux, ne l'envoient qu'à l'hôte
-  exact, en https, redirections comprises.
+  la signature ne parte pas en clair. Le relevé des en-têtes, l'exploration et l'inventaire, eux, ne
+  l'envoient qu'à l'hôte exact, en https, redirections comprises.
 - `bin/seo` lit le HTML envoyé par le serveur, sans exécuter le JavaScript : un site entièrement
   construit dans le navigateur doit être audité avec les outils fondés sur Chrome (Lighthouse,
   Unlighthouse, pa11y). Il en va de même du balisage sémantique : une page qui remplit son titre ou

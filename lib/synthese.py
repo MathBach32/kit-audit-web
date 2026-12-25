@@ -495,19 +495,23 @@ class Synthese:
         if not r:
             self.voyant("Sécurité", "gris", "En-têtes non relevés.")
             return
-        sec = r["securite"]
+        sec, non_obtenu = r["securite"], r.get("accueil_non_obtenu", "")
         absents = [k for k, v in sec.items() if not v["present"]]
         rangees = [[k, pastille("vert" if v["present"] else "orange", "présent" if v["present"] else "absent"), v["role"]]
                    for k, v in sec.items()]
-        variantes = [[u, v.get("code", "–"), v.get("redirections", "–"), chemin_court(v["finale"]) if "finale" in v and
+        variantes = [[u, v.get("code", "–"), v.get("redirections", "–"),
+                      "page de vérification pour les robots : réponse du site inconnue" if v.get("verification")
+                      else chemin_court(v["finale"]) if "finale" in v and
                       urllib.parse.urlsplit(v["finale"]).netloc == urllib.parse.urlsplit(u).netloc else v.get("finale", "–")]
                      for u, v in r["variantes"].items()]
         c, dom, dns = r["certificat"], r["domaine"], r["dns"]
-        http_ok = all(v.get("finale", "").startswith("https://") for u, v in r["variantes"].items() if u.startswith("http://"))
+        en_clair = [v for u, v in r["variantes"].items() if u.startswith("http://") and not v.get("finale", "").startswith("https://")]
+        http_ok = all(v.get("verification") for v in en_clair)   # page de vérification : rien n'est su de la réponse du site
         fiche = [
             ["Certificat", f"{c['emetteur']} ; expire le {date_fr(c['expire_le'])} ({c['jours_restants']} jours)" if c["expire_le"] else "non lu"],
             ["Protocoles TLS", ", ".join(f"{k.replace('tls1_', 'TLS 1.')} {v}" for k, v in r["tls"].items())],
-            ["Passage automatique en HTTPS", "oui" if http_ok else "NON : une variante http:// n'aboutit pas en https://"],
+            ["Passage automatique en HTTPS", "NON : une variante http:// n'aboutit pas en https://" if not http_ok
+             else "non vérifié : page de vérification pour les robots" if en_clair else "oui"],
             ["Nom de domaine", f"{dom['bureau_enregistrement'] or '?'} ; créé le {date_fr(dom['cree_le'])} ; expire le {date_fr(dom['expire_le'])}"
              + (f" ({dom['jours_restants']} jours)" if "jours_restants" in dom else "")],
             ["Serveurs de noms", ", ".join(dns["ns"]) or "–"],
@@ -515,17 +519,22 @@ class Synthese:
             ["Courriel (MX)", ", ".join(dns["mx"]) or "aucun"],
             ["SPF / DMARC", f"{'présent' if dns['spf'] else 'absent'} / {dns['dmarc'] or 'absent'}"],
             ["DNSSEC / CAA", f"{'activé' if dns['dnssec'] else 'non activé'} / {', '.join(dns['caa']) or 'aucun'}"],
-            ["Informations divulguées", ", ".join(f"{k} : {v}" for k, v in r["divulgation"].items()) or "aucune"],
+            ["Informations divulguées", "non relevées" if non_obtenu else ", ".join(f"{k} : {v}" for k, v in r["divulgation"].items()) or "aucune"],
             ["Fichiers publics", ", ".join(f"{k} ({v})" for k, v in r["fichiers_publics"].items())],
         ]
-        contenu = ("<h3>En-têtes de sécurité de la page d'accueil</h3>" + tableau(["En-tête", "État", "Rôle"], rangees)
+        contenu = ("<h3>En-têtes de sécurité de la page d'accueil</h3>"
+                   + (f"<p>Non relevés : la page d'accueil n'a pas été obtenue ({t(non_obtenu)}).</p>" if non_obtenu
+                      else tableau(["En-tête", "État", "Rôle"], rangees))
                    + "<h3>Certificat, domaine et DNS</h3>" + tableau(["", ""], fiche, "fiche")
                    + "<h3>Variantes d'adresse et adresses sensibles</h3>" + tableau(["Adresse testée", "#Code", "#Redir.", "Aboutit à"], variantes))
         jours = [x for x in (c.get("jours_restants"), dom.get("jours_restants")) if x is not None]
-        couleur = "rouge" if not http_ok or (jours and min(jours) < 15) else "orange" if len(absents) >= 3 or (jours and min(jours) < 45) else "vert"
-        self.voyant("Sécurité et domaine", couleur, f"{len(absents)} en-tête(s) de sécurité absent(s) sur {len(sec)} ; "
-                                                    f"certificat valable {c['jours_restants']} jours ; domaine jusqu'au {date_fr(dom['expire_le'])}.")
-        self.chiffre(f"{len(sec) - len(absents)}/{len(sec)}", "en-têtes de sécurité présents")
+        couleur = "rouge" if not http_ok or (jours and min(jours) < 15) else "orange" if len(absents) >= 3 or (jours and min(jours) < 45) else (
+            "gris" if non_obtenu else "vert")
+        self.voyant("Sécurité et domaine", couleur, ("En-têtes de sécurité non relevés" if non_obtenu else
+                                                     f"{len(absents)} en-tête(s) de sécurité absent(s) sur {len(sec)}")
+                    + f" ; certificat valable {c['jours_restants']} jours ; domaine jusqu'au {date_fr(dom['expire_le'])}.")
+        if sec:
+            self.chiffre(f"{len(sec) - len(absents)}/{len(sec)}", "en-têtes de sécurité présents")
         self.section("Sécurité, domaine et DNS", contenu)
 
     # --- Contenus et médias ----------------------------------------------------------------------

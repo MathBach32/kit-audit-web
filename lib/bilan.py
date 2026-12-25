@@ -59,7 +59,9 @@ def examiner(d, outil):
     """(manquants, total attendu ou None, présence de résultats exploitables) d'un outil."""
     o = d / outil
     if outil == "entetes":
-        return [], None, (o / "resume.json").is_file()
+        r = lire_json(o / "resume.json") or {}
+        raison = r.get("accueil_non_obtenu")
+        return [f"{r['url']} ({raison})"] if raison else [], None, bool(r)
     if outil == "seo":
         try:
             with open(o / "pages.csv", newline="", encoding="utf-8") as f:
