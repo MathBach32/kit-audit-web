@@ -51,9 +51,17 @@ CAUSES = [
                     "collections), alors qu'un navigateur obtient les mêmes pages : ralentir ou attendre ne suffit pas.",
      "remede": "Ne pas relancer l'exploration en boucle : une reprise plus tard n'obtient au mieux que quelques pages. "
                "Demander au propriétaire du site une signature pour l'audit (Shopify : Boutique en ligne > Préférences > "
-               "Crawler access), l'enregistrer avec bin/signature, puis reprendre : l'exploration et la vérification des "
-               "liens la joindront à leurs requêtes. Les outils fondés sur Chrome (Lighthouse, Unlighthouse, captures) "
-               "mesurent ces pages sans elle."},
+               "Crawler access), l'enregistrer avec bin/signature, puis reprendre : l'exploration, la vérification des "
+               "liens et le relevé des en-têtes la joindront à leurs requêtes. Les outils fondés sur Chrome (Lighthouse, "
+               "Unlighthouse, captures) mesurent ces pages sans elle."},
+    {"id": "verification", "libelle": "Page de vérification servie aux robots à la place du site (Cloudflare, Shopify…)",
+     "motifs": [r"page de vérification"], "passagere": False, "poids": 5,
+     "explication": "Le site répond aux outils qu'il ne connaît pas par une page de vérification (code 403, en-tête "
+                    "cf-mitigated: challenge), alors qu'un navigateur obtient la vraie page. Rien n'en est déduit sur le site.",
+     "remede": "Boutique Shopify : demander au propriétaire une signature pour l'audit (Boutique en ligne > Préférences > "
+               "Crawler access), l'enregistrer avec bin/signature, puis reprendre. Si le journal dit qu'une signature était "
+               "jointe, elle n'est pas reconnue : en demander une nouvelle. Autre site : demander au propriétaire d'autoriser "
+               "l'adresse IP du poste d'audit dans sa protection (Cloudflare…), puis reprendre."},
     {"id": "blocage", "libelle": "Blocage par le pare-feu de l'hébergeur (trop de requêtes du poste d'audit)",
      # 429 et 503 seulement comme codes de réponse (pas une durée ni un chemin qui contiendrait ces chiffres)
      "motifs": [r"(code|status|statut|HTTP|\[)\W{0,3}(429|503)\b", r"\b(429|503) (Too Many|Service Unavailable|Unknown Status)",

@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ import threading
 import time
 import tomllib
 import types
+import unittest.mock
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parents[1]
@@ -34,6 +36,10 @@ os.environ["PATH"] = f"{RACINE}/.venv/bin:{Path.home()}/.local/bin:{os.environ['
 os.environ["PYTHONPATH"] = str(RACINE / "lib")   # pour Scrapy et les programmes lancés par les contrôles
 
 import a11y_resume  # noqa: E402
+import bilan  # noqa: E402
+import diagnostic  # noqa: E402
+import entetes_releve  # noqa: E402
+import entetes_resume  # noqa: E402
 import inventaire  # noqa: E402
 import kit  # noqa: E402
 import liens_resume  # noqa: E402
@@ -385,9 +391,9 @@ def controle_formulaires_d_une_page():
 
 
 @contextlib.contextmanager
-def serveur(reponse):
-    """Serveur local : reponse(chemin, requête) → (code, en-têtes, corps) ; Content-Length ajouté, sauf valeur None ou
-    corps envoyé par morceaux (itérable). Rend (port, [(chemin, en-têtes de signature reçus)])."""
+def serveur(reponse, tls=None):
+    """Serveur local, en https si tls est donné : reponse(chemin, requête) → (code, en-têtes, corps) ; Content-Length ajouté,
+    sauf valeur None ou corps envoyé par morceaux (itérable). Rend (port, [(chemin, en-têtes de signature reçus)])."""
     recus = []
 
     class G(http.server.BaseHTTPRequestHandler):
@@ -409,6 +415,8 @@ def serveur(reponse):
         do_HEAD = do_GET
 
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), G)
+    if tls:
+        s.socket = tls.wrap_socket(s.socket, server_side=True)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     try:
         yield s.server_address[1], recus
@@ -793,7 +801,8 @@ def controle_signature_coupee_n_importe_ou():
 
 
 def controle_signature_inutilisable_refusee():
-    """Texte incomplet ou signature inutilisable : refus qui dit pourquoi, sans citer aucune valeur."""
+    """Texte incomplet ou signature inutilisable : refus qui dit pourquoi, sans citer aucune valeur. Refusé aussi, un nom de
+    domaine que Python et curl liraient différemment : la signature partirait vers un autre site."""
     v = fabriquer()
     cas = {
         "introuvable dans ce texte : Signature-Agent": message({**v, "Signature-Agent": ""}),
@@ -815,6 +824,17 @@ def controle_signature_inutilisable_refusee():
         except signature.Refus as e:
             if attendu not in str(e) or re.search(r"[A-Za-z0-9+/]{30}|expires=\d|plateforme", str(e)):
                 erreurs.append(f"attendu « {attendu} », reçu « {e} »")
+    with signatures() as d:
+        (d / "message.txt").write_text(message(v), encoding="utf-8")
+        refus = []
+        for site in ("straße.example", "http://www.STRAẞE.example/", "βόλος.example", "a\u200db.example", "xn--strae-oqa.example/straße"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    signature.enregistrer(site, str(d / "message.txt"))
+                except signature.Refus as e:
+                    refus.append("xn--" in str(e))
+        if refus != [True] * 4 or list(signature.lire()) != ["xn--strae-oqa.example"]:
+            erreurs.append(f"noms ambigus : {refus}, enregistrée pour {list(signature.lire())}")
     return erreurs
 
 
@@ -878,6 +898,240 @@ def controle_signature_envoyee_au_seul_hote_signe():
                 duree = time.monotonic() - debut
                 if q.returncode or {len(e) for _, e in recus} != {3} or {len(e) for _, e in recus_tiers} != {0} or duree < 0.7:
                     erreurs.append(f"lychee : code {q.returncode}, site {recus}, tiers {recus_tiers}, {duree:.1f} s, {q.stderr[:200]}")
+    return erreurs
+
+
+def controle_entetes_du_site():
+    """bin/entetes : signature jointe au seul hôte signé, redirections comptées, contenu des adresses sensibles ni gardé ni lu en
+    entier. Sans signature, la page de vérification du site n'est prise ni pour la page d'accueil ni pour une de ses réponses."""
+    erreurs, partis, v = [], [], fabriquer()
+    racine, a_tester = entetes_releve.adresses("https://www.exemple.example/")
+    attendues = [f"{p}://{h}exemple.example/" for p in ("http", "https") for h in ("", "www.")]
+    if racine != "https://www.exemple.example" or a_tester[:4] != attendues or not all(u.startswith(racine + "/") for u in a_tester[4:]):
+        erreurs.append(f"adresses : {racine}, {a_tester}")
+
+    def secret():   # 64 Mo : un client qui lit tout les reçoit tous
+        for _ in range(1000):
+            partis.append(1)
+            yield b"CLE_SECRETE=".ljust(65536, b"x")
+
+    def reponse(chemin, requete):
+        if not requete.headers.get("Signature"):
+            return 403, {"CF-Mitigated": "challenge", "X-Powered-By": "protection"}, b"<title>Verification</title>"
+        return {"/": (200, {"X-Content-Type-Options": "nosniff", "X-Powered-By": "essai"}, b"accueil"), "/.env": (200, {}, secret()),
+                "/.git/HEAD": (302, {"Location": "/perdue"}, b"CLE_SECRETE"), "/feed/": (301, {"Location": f"http://localhost:{tiers}/flux"}, b""),
+                "/robots.txt": (301, {"Location": "/robots"}, b"Moved"), "/robots": (200, {}, b"User-agent: *")}.get(chemin, (404, {}, b"introuvable"))
+
+    with serveur(lambda c, _: (200, {}, b"tiers")) as (tiers, recus_tiers), serveur(reponse) as (site, recus), tempfile.TemporaryDirectory() as t:
+        url = f"http://127.0.0.1:{site}/"
+        racine, a_tester = entetes_releve.adresses(url)
+
+        def resumer(d):   # (résumé, bilan de l'outil, voyant, contenu de la synthèse, message)
+            with contextlib.redirect_stdout(io.StringIO()) as dit:
+                entetes_resume.principal(d, url)
+            s = synthese.Synthese(d.parent)
+            s.securite()
+            return json.loads((d / "resume.json").read_text(encoding="utf-8")), bilan.bilan(d.parent)["outils"]["entetes"], s.voyants[-1], \
+                str(s.sections), dit.getvalue()
+
+        def releve(nom):
+            d = _dossier(t, nom, "entetes")
+            entetes_releve.relever(d, url, racine, [u for u in a_tester if u.startswith(racine)])   # sans les variantes : pas d'autre nom ici
+            r = resumer(d)[0]
+            (d / "redirections.txt").unlink()   # ce site d'essai n'a pas de https : ses adresses mettraient le voyant au rouge
+            return d, r, *resumer(d)[1:]
+
+        codes = lambda r: {u.removeprefix(racine): (x["code"], x["redirections"], "refus" in x) for u, x in r["variantes"].items() if "inexistante" not in u}
+        with signatures(**{f"127_0_0_1__{site}": v}):
+            d, r, etat, voyant, contenu, dit = releve("signe")
+        if codes(r) != {**{c: ("404", 0, False) for c in ("/wp-admin/", "/wp-login.php", "/xmlrpc.php")}, "/feed/": ("200", 1, False),
+                        "/.git/HEAD": ("404", 1, False), "/.env": ("200", 0, False)}:
+            erreurs.append(f"codes : {codes(r)}")
+        if r["accueil_non_obtenu"] or [n for n, x in r["securite"].items() if x["present"]] != ["x-content-type-options"] \
+                or r["divulgation"].get("x-powered-by") != "essai":
+            erreurs.append(f"accueil : {r['accueil_non_obtenu']}, {r['securite']}, {r['divulgation']}")
+        if r["fichiers_publics"] != {"robots.txt": "200", ".well-known/security.txt": "404", "sitemap.xml": "404"} \
+                or (d / "robots.txt").read_bytes() != b"User-agent: *" or (d / "sitemap.xml").exists():
+            erreurs.append(f"fichiers publics : {r['fichiers_publics']}")
+        if {len(e) for _, e in recus} != {3} or recus_tiers != [("/flux", [])]:
+            erreurs.append(f"signature : site {recus}, tiers {recus_tiers}")
+        gardes = [f.name for f in d.iterdir() if b"CLE_SECRETE" in f.read_bytes()]
+        if gardes or not 0 < len(partis) < 500:
+            erreurs.append(f"contenu sensible : gardé dans {gardes}, {len(partis)} morceaux partis (1000 par adresse lue en entier)")
+        if etat["etat"] != "reussi" or voyant[1] != "orange" or "5 en-tête(s) de sécurité absent(s) sur 6" not in voyant[3]:
+            erreurs.append(f"signé : {etat}, {voyant}")
+
+        d, r, etat, voyant, contenu, dit = releve("sans")
+        raison = "code 403 : page de vérification pour les robots"
+        if r["accueil_non_obtenu"] != raison or r["securite"] or r["divulgation"] or {x[::2] for x in codes(r).values()} != {("403", True)}:
+            erreurs.append(f"vérification : {r['accueil_non_obtenu']}, {r['securite']}, {r['variantes']}")
+        if set(r["fichiers_publics"].values()) != {"403, page de vérification"} or (d / "robots.txt").exists():
+            erreurs.append(f"vérification, fichiers publics : {r['fichiers_publics']}")
+        if etat["etat"] != "incomplet" or raison not in etat["manquants"][0] or raison not in dit or "absent" in voyant[3] + dit \
+                or voyant[1] != "gris" or "Non relevés" not in contenu or "non relevées" not in contenu:
+            erreurs.append(f"vérification : {etat}, {voyant}, {dit}")
+
+        def cause(manquants):
+            return diagnostic.causes_probables(d.parent, "entetes", 0, manquants)[0] if manquants else {"id": "", "passagere": False}
+
+        if cause(etat["manquants"])["id"] != "verification" or cause(etat["manquants"])["passagere"]:
+            erreurs.append(f"vérification, cause : {cause(etat['manquants'])}")
+
+        demande = 'Accept-Signature: sig1=("@authority" "signature-agent");created;expires;tag="web-bot-auth"'
+        for texte, attendu, attendue in (   # fin du relevé de la page d'accueil, raison, cause (vide : rien à reprendre)
+                ("HTTP/1.1 429 Too Many Requests\n\n", "code 429 : trop de requêtes", "blocage"),
+                (f"HTTP/2 429\n{demande}\n\n", "code 429 : trop de requêtes, signature de robot demandée", "signature_robots"),
+                (f"HTTP/2 429\n{demande}\n\nrequête signée\n", "code 429 : trop de requêtes malgré la signature de robot envoyée", "signature_refusee"),
+                ("HTTP/2 500\n\n", "code 500", "inconnue"), ("", "aucune réponse", "inconnue"),
+                ("HTTP/1.1 302 Found\nLocation: /\n\n", "code 302", ""), ("HTTP/2 404\n\nrequête signée\n", "code 404", ""),
+                ("HTTP/1.1 301 Moved\nLocation: /\n\nHTTP/1.1 200 OK\n\nrequête signée\n", "", ""),
+                ("HTTP/1.1 301 Moved\nLocation: /\n\naucune réponse : curl: (28) Connection timed out\n",
+                 "aucune réponse : curl: (28) Connection timed out", "delai")):
+            (d / "entetes_accueil.txt").write_text(texte, encoding="utf-8")
+            r, etat, *_ = resumer(d)
+            obtenu = r["accueil_non_obtenu"], cause(etat["manquants"])["id"]
+            if obtenu != (attendu, attendue) or bool(r["securite"]) != (not attendu) or etat["etat"] != ("incomplet" if attendue else "reussi"):
+                erreurs.append(f"{texte!r} : {obtenu}, {etat['etat']}")
+
+        (d / "entetes_accueil.txt").write_text("HTTP/2 200\n" + "".join(f"{n}: x\n" for n in entetes_resume.SECURITE) + "\n", encoding="utf-8")
+        for ligne, couleur, texte in (   # réponse à http://exemple.example/ : rouge si le site n'y passe pas en https, pas si elle est inconnue
+                ("403 0 redirection(s) -> http://exemple.example/", "rouge", "NON : une variante"),
+                ("000 1 redirection(s) -> https://exemple.example/", "rouge", "NON : une variante"),   # https injoignable
+                ("301 10 redirection(s) -> https://exemple.example/", "rouge", "NON : une variante"),   # boucle
+                ("403 0 redirection(s) -> http://exemple.example/ (page de vérification)", "gris", "non vérifié : page de vérification"),
+                ("429 0 redirection(s) -> http://exemple.example/", "gris", "non vérifié : trop de requêtes"),
+                ("403 1 redirection(s) -> https://exemple.example/?a== (page de vérification)", "vert", "<td>oui</td>"),
+                ("200 1 redirection(s) -> https://exemple.example/", "vert", "<td>oui</td>")):
+            (d / "redirections.txt").write_text(f"== http://exemple.example/\n{ligne}\n", encoding="utf-8")
+            _, _, voyant, contenu, _ = resumer(d)
+            inconnue = "vérification" in ligne or "429" in ligne
+            if voyant[1] != couleur or texte not in contenu or ("réponse du site inconnue" in contenu) != inconnue \
+                    or ("HTTPS non vérifié" in voyant[3]) != (couleur == "gris"):
+                erreurs.append(f"adresse http, « {ligne} » : {voyant}")
+    return erreurs
+
+
+@contextlib.contextmanager
+def site_en_https(reponse):
+    """Site d'essai en http et en https : curl, lancé par entetes_releve, y est mené quel que soit le nom d'hôte demandé.
+    reponse(protocole, hôte, chemin, requête) ; rend [(protocole, hôte, chemin, signée)]."""
+    recus = []
+
+    def repondre(protocole):
+        def r(chemin, requete):
+            recus.append((protocole, requete.headers["Host"], chemin, all(requete.headers.get(n) for n in signature.NOMS)))
+            return reponse(*recus[-1][:3], requete)
+        return r
+
+    with tempfile.TemporaryDirectory() as t:
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+                        "-subj", "/CN=essai", "-keyout", f"{t}/cle", "-out", f"{t}/certificat"], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(f"{t}/certificat", f"{t}/cle")
+        with serveur(repondre("http")) as (clair, _), serveur(repondre("https"), tls) as (chiffre, _), \
+                unittest.mock.patch.object(entetes_releve, "CURL", (
+                    *entetes_releve.CURL, "--insecure", "--noproxy", "*", "--connect-to", f":80:127.0.0.1:{clair}", "--connect-to", f"::127.0.0.1:{chiffre}")):
+            yield recus
+
+
+def controle_entetes_signature_par_hote():
+    """bin/entetes, sur un site en https dont un seul nom d'hôte est signé : la réponse de l'autre, avec www., est dite inconnue. La
+    signature ne part ni en clair, ni vers un autre port, ni vers l'hôte que curl lirait autrement que le kit dans une
+    adresse piégée ou accentuée. Elle n'est ni sur la ligne de commande de curl, ni dans les fichiers relevés, même si le
+    site la recopie dans sa réponse ; un ~/.curlrc n'y change rien."""
+    erreurs, v = [], fabriquer()
+    echappee = entetes_releve.urllib.parse.quote(v["Signature"], safe="")
+
+    def reponse(protocole, hote, chemin, requete):
+        if protocole == "http":
+            return 301, {"Location": f"https://{hote}{chemin}"}, b""
+        if not requete.headers.get("Signature"):
+            return 403, {"cf-mitigated": "challenge"}, b""
+        if chemin.startswith("/piege/"):
+            return 302, {"Location": pieges[int(chemin[7:])]}, b""
+        if chemin == "/echo":
+            return 302, {"Location": f"https://autre.example/?{v['Signature']}&{echappee}"}, b""
+        return 200, {"X-Frame-Options": "DENY", "X-Recu": v["Signature-Input"]}, v["Signature"].encode()
+
+    pieges = [p.replace("SIGNE", "exemple.example").replace("AUTRE", "autre.example") for p in (
+        "https://SIGNE\\@AUTRE/", "https://AUTRE\\@SIGNE/", "https://SIGNE%2F@AUTRE/", "https://AUTRE#@SIGNE/", "https://AUTRE?@SIGNE/", "https://SIGNE@AUTRE/",
+        "https://AUTRE%2F@SIGNE/", "https://SIGNE\t@AUTRE/", "https://AUTRE\t@SIGNE/", "//AUTRE/", "https://SIGNE:8443/", "https://SIGNE.AUTRE/", "https://SIGNE./",
+        "http://SIGNE/", "https:AUTRE/", "https://SIGNE/é b", "ftp://SIGNE/", "file:///etc/hostname")]
+    with site_en_https(reponse) as recus, tempfile.TemporaryDirectory() as t, signatures(exemple_example=v, strasse_example=v, **{"xn--caf-dma_example": v}), \
+            unittest.mock.patch.dict(os.environ, CURL_HOME=t), unittest.mock.patch.object(subprocess, "run", wraps=subprocess.run) as lances:
+        Path(t, ".curlrc").write_text(f'location\ntrace-ascii = "{t}/trace"\n', encoding="utf-8")
+        d = _dossier(t, "audit", "entetes")
+        entetes_releve.relever(d, "https://exemple.example/", *entetes_releve.adresses("https://exemple.example/"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            entetes_resume.principal(d, "https://exemple.example/")
+        r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
+        obtenu = {u: (x["code"], x["redirections"], x.get("finale"), "refus" in x) for u, x in list(r["variantes"].items())[:4]}
+        if obtenu != {f"{p}://{h}exemple.example/": ("403" if h else "200", int(p == "http"), f"https://{h}exemple.example/", bool(h))
+                      for p in ("http", "https") for h in ("", "www.")} or r["accueil_non_obtenu"] or not r["securite"]["x-frame-options"]["present"]:
+            erreurs.append(f"variantes : {obtenu}, {r['accueil_non_obtenu']!r}")
+        finales = [entetes_releve.demander(f"https://exemple.example/piege/{n}")[-1] for n in range(len(pieges))]
+        if any("Protocol" not in f.erreur or f.entetes for f in finales[-2:]) or finales[-3].url != "https://exemple.example/%E9%20b" \
+                or ("https", "exemple.example", "/%E9%20b", True) not in recus:
+            erreurs.append(f"autres protocoles ou adresse accentuée : {finales[-3:]}")
+        echo = entetes_releve.demander("https://exemple.example/echo")[-1].url
+        if echo != "https://autre.example/?[signature]&[signature]" or (d / "robots.txt").read_text(encoding="utf-8") != "[signature]":
+            erreurs.append(f"signature recopiée par le site : {echo}")
+        visibles = [f"{f.name} : {f.read_text(encoding='utf-8')}" for f in d.iterdir()] + [f"commande : {' '.join(a.args[0])}" for a in lances.call_args_list]
+        trouvees = [x.partition(" : ")[0] for x in visibles if any(secret in x for secret in (*v.values(), echappee))]
+        if trouvees or len(visibles) < 40 or Path(t, "trace").exists():
+            erreurs.append(f"signature visible : {trouvees}, ou ~/.curlrc suivi")
+        if any(signee != (protocole == "https" and hote == "exemple.example") for protocole, hote, _, signee in recus) \
+                or len({hote for _, hote, *_ in recus}) < 4:   # l'autre site et ses sous-domaines ont bien été demandés
+            erreurs.append(f"signature : {sorted({(p, h, s) for p, h, _, s in recus})}")
+        for nom, demande in {"café.example": "xn--caf-dma.example", "CAFÉ.example": "xn--caf-dma.example", "straße.example": "strasse.example",
+                             "perdu.example": "perdu.example", "été.example": "xn--t-9fab.example"}.items():
+            recus.clear()
+            entetes_releve.demander(f"https://{nom}/été ?q=à")
+            if recus != [("https", demande, "/%C3%A9t%C3%A9%20?q=%C3%A0", demande in ("xn--caf-dma.example", "strasse.example"))]:
+                erreurs.append(f"{nom} : {recus}")
+    return erreurs
+
+
+def controle_entetes_reponses_inhabituelles():
+    """bin/entetes : réponse provisoire 103, en-tête mal formé, espace après l'adresse d'une redirection, plus de cent en-têtes, valeur
+    accentuée, en-tête envoyé après le contenu : la page d'accueil est lue comme par un navigateur. Des en-têtes coupés en
+    route ne passent pas pour absents, ni un fichier public coupé pour entier."""
+    erreurs = []
+
+    def reponse(chemin, requete):
+        if chemin == "/boucle":
+            return 302, {"Location": "/boucle"}, b""
+        if chemin == "/coupee":
+            requete.wfile.write(b"HTTP/1.1 103 Early Hints\r\n\r\n")
+            requete.end_headers = requete.flush_headers   # sans la ligne vide qui les finit
+            return 200, {"X-Frame-Options": "DENY"}, b""
+        if chemin == "/":
+            requete.wfile.write(b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n")
+            return 302, {"X-Mal forme": "a", "Location": "/suite/ "}, b"x" * 200_000
+        if chemin == "/robots.txt":
+            return 200, {"Content-Length": "100"}, b"User-agent"
+        if chemin != "/suite/":
+            return 404, {}, b""
+        requete.protocol_version = "HTTP/1.1"
+        return 200, {**{f"X-{n}": "a" for n in range(150)}, "X-Powered-By": "Société Ångstrom".encode().decode("latin-1"), "X-Frame-Options": "DENY",
+                     "Content-Length": None, "Transfer-Encoding": "chunked"}, b"2\r\nok\r\n0\r\nX-Fin: a\r\n\r\n"
+
+    with serveur(reponse) as (site, _), tempfile.TemporaryDirectory() as t:
+        for chemin, raison in {"": "", "coupee": "aucune réponse lisible : en-têtes coupés en route"}.items():
+            d = _dossier(t, "audit", "entetes")
+            entetes_releve.relever(d, f"http://127.0.0.1:{site}/{chemin}", f"http://127.0.0.1:{site}", [])
+            with contextlib.redirect_stdout(io.StringIO()):
+                entetes_resume.principal(d, f"http://127.0.0.1:{site}/{chemin}")
+            r = json.loads((d / "resume.json").read_text(encoding="utf-8"))
+            obtenu = r["accueil_non_obtenu"], r["divulgation"].get("x-powered-by"), [n for n, x in r["securite"].items() if x["present"]]
+            if obtenu != ((raison, None, []) if raison else ("", "Société Ångstrom", ["x-frame-options"])) \
+                    or (b"X-Fin: a" in (d / "entetes_accueil.txt").read_bytes()) == bool(raison):
+                erreurs.append(f"/{chemin} : {obtenu}")
+            if (d / "robots.txt").exists() or r["fichiers_publics"]["robots.txt"] != "200":
+                erreurs.append(f"robots.txt coupé en route : {r['fichiers_publics']}")
+        boucle = [r.code for r in entetes_releve.demander(f"http://127.0.0.1:{site}/boucle")]
+        if boucle != ["302"] * 21:
+            erreurs.append(f"boucle de redirections : {boucle}")
     return erreurs
 
 

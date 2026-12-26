@@ -15,6 +15,7 @@ Les outils jamais lancés dans ce dossier n'apparaissent pas.
 """
 import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -59,7 +60,10 @@ def examiner(d, outil):
     """(manquants, total attendu ou None, présence de résultats exploitables) d'un outil."""
     o = d / outil
     if outil == "entetes":
-        return [], None, (o / "resume.json").is_file()
+        r = lire_json(o / "resume.json") or {}
+        raison = r.get("accueil_non_obtenu", "")
+        # « code 404 », sans explication : la réponse du site lui-même, qu'une reprise ne changerait pas
+        return [f"{r['url']} ({raison})"] if raison and not re.fullmatch(r"code [34]\d\d", raison) else [], None, bool(r)
     if outil == "seo":
         try:
             with open(o / "pages.csv", newline="", encoding="utf-8") as f:

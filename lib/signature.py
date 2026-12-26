@@ -23,8 +23,8 @@ jamais et ne les écrit ni dans un journal, ni dans un résultat, ni sur une lig
 
 Elles ne partent que vers l'hôte exact pour lequel elles sont enregistrées, en https (http : vers le poste lui-même
 seulement, pour les tests). Sont signés l'exploration (SignatureRobot, middleware de Scrapy), les requêtes Python du
-kit (Signataire, pour urllib) et lychee ; ne le sont pas les outils fondés sur Chrome, curl (bin/entetes) et PageSpeed
-Insights. Limites de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre site, et ne
+kit (Signataire, pour urllib), celles de curl pour bin/entetes (lib/entetes_releve.py) et lychee ; ne le sont pas les
+outils fondés sur Chrome et PageSpeed Insights. Limites de lychee : il garde les en-têtes d'un hôte en suivant une redirection, même vers un autre site, et ne
 distingue pas les ports d'un même hôte (les liens en http, eux, sont réécrits en https avant l'envoi : voir lychee()).
 """
 import base64
@@ -416,6 +416,9 @@ def hote_de(adresse):
 
 def enregistrer(adresse, source=None):
     hote = hote_de(adresse)
+    nom = urllib.parse.urlsplit(normaliser_url(adresse)).hostname
+    if re.search("[ßς\u200c\u200d]", nom):   # « ss » pour Python, xn--… pour curl et les navigateurs : deux domaines différents
+        raise Refus(f"les outils ne lisent pas tous le nom {nom} de la même façon : le donner sous sa forme xn--…")
     if source and source != "-":
         texte = Path(source).read_text(encoding="utf-8", errors="replace")
     else:
